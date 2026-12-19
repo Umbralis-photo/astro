@@ -1,0 +1,448 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0d1117">
+<title>Astro · Planner</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400&display=swap">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/astronomy-engine@2.1.19/astronomy.browser.min.js"></script>
+<script src="core.js"></script>
+<style>
+/* Planner: mappa a tutto schermo; sopra temi + barra "sopra l'orizzonte"; sotto striscia del tempo. Pensato prima per iPhone. */
+:root{
+  --bg:#0d1117; --glass:rgba(13,17,23,.86); --line:#263142; --fg:#e6e9ef; --muted:#8b97a8;
+  --sun:#f4a259; --sunset:#e0603a; --moon:#e9d8a6; --moonset:#9fb8d8; --mw:#b48cff; --compass:#7ee0a1;
+  --f-display:"Space Grotesk",system-ui,sans-serif; --f-body:Inter,system-ui,sans-serif; --f-data:"JetBrains Mono",ui-monospace,Consolas,monospace;
+  --topH:0px; --botH:0px; color-scheme:dark;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font:14px/1.35 var(--f-body);overflow:hidden;overscroll-behavior:none}
+#map{position:fixed;inset:0;background:#1a2230}
+.leaflet-bottom{bottom:var(--botH)} .leaflet-top{top:var(--topH)}
+.leaflet-control-attribution{font-size:10px;background:rgba(13,17,23,.7)!important;color:var(--muted)} .leaflet-control-attribution a{color:var(--muted)}
+.panel{position:fixed;left:0;right:0;z-index:1000;margin:0 auto;max-width:720px;background:var(--glass);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+#top{top:0;padding:calc(env(safe-area-inset-top,0px) + 6px) 10px 8px;border-bottom:1px solid var(--line);border-radius:0 0 14px 14px}
+#bottom{bottom:0;padding:6px 0 calc(env(safe-area-inset-bottom,0px) + 6px);border-top:1px solid var(--line);border-radius:14px 14px 0 0}
+button{font:inherit;color:var(--fg);background:#1c2532;border:1px solid var(--line);border-radius:10px;padding:6px 10px;cursor:pointer}
+button:active{transform:scale(.96)}
+.bar1{display:flex;align-items:center;gap:8px}
+#place{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted);font-size:12px}
+#place b{color:var(--fg);font:600 14px var(--f-display)}
+.bar1 a{color:var(--muted);font-size:12px;text-decoration:none;white-space:nowrap}
+.chips{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;margin:8px -10px 0;padding:0 10px}
+.chips::-webkit-scrollbar{display:none}
+.chip{flex:0 0 auto;border-radius:999px;padding:5px 11px;font-size:13px;color:var(--muted);background:#151b24}
+.chip.on{color:#0d1117;background:var(--moon);border-color:var(--moon);font-weight:600}
+.chip.soon{opacity:.55} .chip.soon::after{content:" · presto";font-size:11px}
+#horizon{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:8px}
+.hc{background:#151b24;border:1px solid var(--line);border-radius:10px;padding:5px 6px;display:flex;gap:5px;align-items:center;min-width:0}
+.hc.down{opacity:.45}
+.hc .ic{flex:0 0 auto;width:24px;height:24px;display:grid;place-items:center;font-size:19px}
+.hc .tx{min-width:0;line-height:1.2}
+.hc .v{font:12px var(--f-data);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hc .s{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#events{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding:2px 10px 6px}
+#events::-webkit-scrollbar{display:none}
+.ev{flex:0 0 auto;font:12px var(--f-data);padding:4px 8px;border-radius:8px;background:#151b24;border:1px solid var(--line);white-space:nowrap}
+.ev i{font-style:normal;display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px;vertical-align:0}
+.dateRow{display:flex;align-items:center;gap:6px;padding:0 10px 6px}
+.dateRow .d{flex:1;text-align:center;font:600 15px var(--f-display);position:relative}
+.dateRow .d input{position:absolute;inset:0;opacity:0;width:100%}
+#stripWrap{position:relative;height:74px}
+#strip{position:absolute;inset:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;touch-action:pan-x}
+#strip::-webkit-scrollbar{display:none}
+#stripIn{position:relative;height:100%}
+#cv{position:absolute;top:22px;left:0;height:52px}
+#cursor{position:absolute;left:50%;top:18px;bottom:0;width:2px;margin-left:-1px;background:#fff;pointer-events:none;box-shadow:0 0 6px #000}
+#tLabel{position:absolute;left:50%;top:0;transform:translateX(-50%);font:600 13px var(--f-data);background:#fff;color:#0d1117;border-radius:6px;padding:1px 7px;pointer-events:none}
+#fabs{position:fixed;right:10px;z-index:1000;top:calc(var(--topH) + 12px);display:flex;flex-direction:column;gap:8px}
+#fabs button{width:44px;height:44px;border-radius:12px;padding:0;font-size:20px;background:var(--glass);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+#fabs button.on{border-color:var(--compass);color:var(--compass)}
+#compassPill{position:fixed;left:50%;transform:translateX(-50%);top:calc(var(--topH) + 10px);z-index:1000;font:13px var(--f-data);background:var(--glass);border:1px solid var(--compass);color:var(--compass);border-radius:999px;padding:3px 10px}
+#sheet{position:fixed;inset:0;z-index:2000;background:rgba(0,0,0,.55);display:flex;align-items:flex-start;justify-content:center;padding:calc(env(safe-area-inset-top,0px) + 10px) 10px 10px}
+#sheet .box{background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:12px;width:100%;max-width:560px}
+#sheet input{width:100%;font:16px var(--f-body);padding:9px 10px;border-radius:10px;border:1px solid var(--line);background:#151b24;color:var(--fg)}
+#results{margin-top:8px;max-height:55vh;overflow:auto}
+#results div{padding:9px 6px;border-bottom:1px solid var(--line);cursor:pointer}
+#sheet .hint{font-size:12px;color:var(--muted);margin-top:8px}
+#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--botH) + 12px);z-index:3000;background:#1c2532;border:1px solid var(--line);border-radius:10px;padding:8px 12px;font-size:13px;max-width:90vw;text-align:center}
+.lbl{font-size:18px;text-shadow:0 0 4px #000,0 0 8px #000;line-height:1}
+</style>
+</head>
+<body>
+<div id="map"></div>
+
+<div id="top" class="panel">
+  <div class="bar1">
+    <button id="bSearch" type="button" aria-label="Cerca un luogo">🔍</button>
+    <div id="place"><b>—</b></div>
+    <a href="index.html" title="App completa">App ›</a>
+  </div>
+  <div class="chips" id="themes">
+    <button class="chip" data-th="sunmoon" type="button">☀︎☾ Sole e luna</button>
+    <button class="chip" data-th="mw" type="button">✦ Via Lattea</button>
+    <button class="chip soon" data-th="const" type="button">Costellazioni</button>
+    <button class="chip soon" data-th="deep" type="button">Cielo profondo / smart telescope</button>
+    <button class="chip soon" data-th="iss" type="button">ISS</button>
+    <button class="chip soon" data-th="aurora" type="button">Aurora</button>
+  </div>
+  <div id="horizon">
+    <div class="hc" id="hSun"><div class="ic">☀︎</div><div class="tx"><div class="v"></div><div class="s"></div></div></div>
+    <div class="hc" id="hMoon"><div class="ic"></div><div class="tx"><div class="v"></div><div class="s"></div></div></div>
+    <div class="hc" id="hMw"><div class="ic" style="color:var(--mw)">✦</div><div class="tx"><div class="v"></div><div class="s"></div></div></div>
+  </div>
+</div>
+
+<div id="fabs">
+  <button id="bGps" type="button" title="La mia posizione (GPS)">📍</button>
+  <button id="bCompass" type="button" title="Bussola del telefono">🧭</button>
+  <button id="bCenter" type="button" title="Punto di ripresa al centro della mappa">⊕</button>
+  <button id="bLayer" type="button" title="Cambia mappa">🗺</button>
+</div>
+<div id="compassPill" hidden></div>
+
+<div id="bottom" class="panel">
+  <div id="events"></div>
+  <div class="dateRow">
+    <button id="bPrev" type="button" aria-label="Giorno prima">◀</button>
+    <div class="d"><span id="dateTxt"></span><input id="dateIn" type="date" aria-label="Scegli la data"></div>
+    <button id="bNext" type="button" aria-label="Giorno dopo">▶</button>
+    <button id="bNow" type="button">Adesso</button>
+  </div>
+  <div id="stripWrap">
+    <div id="strip"><div id="stripIn"><canvas id="cv"></canvas></div></div>
+    <div id="cursor"></div><div id="tLabel"></div>
+  </div>
+</div>
+
+<div id="sheet" hidden>
+  <div class="box">
+    <div style="display:flex;gap:8px"><input id="q" type="search" placeholder="Luogo o coordinate (47.29, 8.88)" enterkeyhint="search"><button id="bClose" type="button">✕</button></div>
+    <div id="results"></div>
+    <div class="hint">Puoi anche tenere premuto sulla mappa o trascinare il segnaposto per spostare il punto di ripresa.</div>
+  </div>
+</div>
+<div id="toast" hidden></div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const LS = { get: (k, d) => { try { const v = localStorage.getItem("planner." + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+             set: (k, v) => { try { localStorage.setItem("planner." + k, JSON.stringify(v)); } catch {} } };
+const rad = AP.rad, deg = AP.deg, wrap180 = AP.wrap180;
+const DIRS = ["N","NNE","NE","ENE","E","ESE","SE","SSE","S","SSO","SO","OSO","O","ONO","NO","NNO"];
+const dirName = az => DIRS[Math.round(((az % 360) + 360) % 360 / 22.5) % 16];
+const fmtAz = az => Math.round(az) + "° " + dirName(az);
+function toast(msg, ms = 3500) { const t = $("toast"); t.textContent = msg; t.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => t.hidden = true, ms); }
+
+// ---------- stato ----------
+const S = {
+  pin: LS.get("pin", { lat: 47.29472, lon: 8.88625 }),          // predefinito: torre del Bachtel
+  name: LS.get("name", "Bachtel"),
+  zone: Intl.DateTimeFormat().resolvedOptions().timeZone, zoneSure: false, elev: null,
+  themes: new Set(LS.get("themes", ["sunmoon", "mw"])),
+  t: Date.now(), day: null, heading: null
+};
+
+// ---------- fuso orario del punto (non del telefono) ----------
+function tzOffset(zone, t) {             // minuti: ora locale - UTC
+  const p = {}; for (const x of new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit" }).formatToParts(new Date(t))) p[x.type] = x.value;
+  return (Date.UTC(+p.year, p.month - 1, +p.day, +p.hour % 24, +p.minute, +p.second) - Math.floor(t / 1000) * 1000) / 60000;
+}
+function ymd(t) { const o = tzOffset(S.zone, t), d = new Date(t + o * 60000); return [d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate()]; }
+function midnight(y, m, d) { const u = Date.UTC(y, m - 1, d); let t = u - tzOffset(S.zone, u) * 60000; return u - tzOffset(S.zone, t) * 60000; }
+const fTime = t => new Intl.DateTimeFormat("it-IT", { timeZone: S.zone, hour: "2-digit", minute: "2-digit" }).format(t);
+const fDate = t => new Intl.DateTimeFormat("it-IT", { timeZone: S.zone, weekday: "short", day: "numeric", month: "short", year: "numeric" }).format(t);
+
+// ---------- astronomia ----------
+const ROT_GAL_EQJ = Astronomy.Rotation_GAL_EQJ();
+function obs() { return new Astronomy.Observer(S.pin.lat, S.pin.lon, S.elev || 0); }
+function galAltAz(l, b, time, rotEqjHor) {          // punto in coordinate galattiche -> altezza/azimut
+  const v = Astronomy.VectorFromSphere(new Astronomy.Spherical(b, l, 1), time);
+  const h = Astronomy.HorizonFromVector(Astronomy.RotateVector(rotEqjHor, Astronomy.RotateVector(ROT_GAL_EQJ, v)), "normal");
+  return { alt: h.lat, az: h.lon };
+}
+function skyAt(t, o = obs()) {
+  const time = Astronomy.MakeTime(new Date(t)), rot = Astronomy.Rotation_EQJ_HOR(time, o);
+  const sun = AP.altaz("Sun", time, o), moon = AP.altaz("Moon", time, o), mi = AP.moonInfo(time);
+  const gc = AP.objAltAz({ time, rot }, AP.GAL_CENTER[4], AP.GAL_CENTER[5]);
+  return { t, time, rot, sunAlt: sun.altitude, sunAz: sun.azimuth, moonAlt: moon.altitude, moonAz: moon.azimuth, illum: mi.illum, waxing: mi.waxing,
+           gcAlt: gc.alt, gcAz: gc.az };
+}
+// inclinazione della Via Lattea vicino al nucleo: angolo tra il piano galattico (l = -10°…+10°) e l'orizzonte
+function mwTilt(s) {
+  const a = galAltAz(-10, 0, s.time, s.rot), b = galAltAz(10, 0, s.time, s.rot);
+  const ang = deg(Math.atan2(Math.abs(b.alt - a.alt), Math.abs(wrap180(b.az - a.az)) * Math.cos(rad((a.alt + b.alt) / 2))));
+  return { ang, name: ang < 30 ? "orizzontale" : ang < 60 ? "diagonale" : "verticale" };
+}
+// dati del giorno: campioni ogni 5 minuti + sorgere/tramonto
+function computeDay() {
+  const [y, m, d] = ymd(S.t), t0 = midnight(y, m, d), t1 = midnight(...ymd(t0 + 30 * 3600000));
+  const o = obs(), samples = [];
+  for (let t = t0; t <= t1; t += 300000) samples.push(skyAt(t, o));
+  const rs = (body, dir) => { const r = Astronomy.SearchRiseSet(body, o, dir, new Date(t0), (t1 - t0) / 86400000);
+    if (!r || r.date.getTime() > t1) return null; const t = r.date.getTime(); return { t, az: AP.altaz(body, Astronomy.MakeTime(r.date), o).azimuth }; };
+  // nucleo della Via Lattea: passaggi per l'orizzonte e finestra di buio astronomico (sole < -18°) col nucleo sopra
+  const cross = (key, lim, up) => { for (let i = 1; i < samples.length; i++) { const a = samples[i - 1][key] - lim, b = samples[i][key] - lim;
+    if (up ? (a < 0 && b >= 0) : (a >= 0 && b < 0)) { const f = a / (a - b); return samples[i - 1].t + f * 300000; } } return null; };
+  const gcRise = cross("gcAlt", 0, true), gcSet = cross("gcAlt", 0, false);
+  const mwWin = []; let cur = null;           // finestre: buio astronomico (sole < -18°) e nucleo sopra l'orizzonte
+  for (const s of samples) { const ok = s.gcAlt > 0 && s.sunAlt < -18;
+    if (ok && !cur) cur = { a: s.t, b: s.t }; else if (ok) cur.b = s.t; else if (cur) { mwWin.push(cur); cur = null; } }
+  if (cur) mwWin.push(cur);
+  S.day = { t0, t1, samples,
+    sunRise: rs("Sun", 1), sunSet: rs("Sun", -1), moonRise: rs("Moon", 1), moonSet: rs("Moon", -1),
+    gcRise: gcRise && { t: gcRise, az: skyAt(gcRise, o).gcAz }, gcSet: gcSet && { t: gcSet, az: skyAt(gcSet, o).gcAz },
+    mwWin };
+}
+
+// ---------- mappa ----------
+const map = L.map("map", { zoomControl: false, attributionControl: true, tapHold: true }).setView([S.pin.lat, S.pin.lon], LS.get("zoom", 12));
+const layers = {
+  "Topografica": L.tileLayer("https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png", { maxZoom: 17, attribution: "© OpenStreetMap, SRTM · OpenTopoMap" }),
+  "Stradale": L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" })
+};
+let layerName = LS.get("layer", "Topografica"); if (!layers[layerName]) layerName = "Topografica";
+layers[layerName].addTo(map);
+$("bLayer").onclick = () => { map.removeLayer(layers[layerName]); layerName = layerName === "Topografica" ? "Stradale" : "Topografica";
+  layers[layerName].addTo(map); LS.set("layer", layerName); toast("Mappa: " + layerName, 1500); };
+const pinIcon = L.divIcon({ className: "", iconSize: [30, 40], iconAnchor: [15, 38],
+  html: `<svg width="30" height="40" viewBox="0 0 30 40"><path d="M15 39C15 39 2 23 2 14a13 13 0 0 1 26 0c0 9-13 25-13 25z" fill="#e0603a" stroke="#0d1117" stroke-width="2"/><circle cx="15" cy="14" r="5" fill="#0d1117"/></svg>` });
+const pinMk = L.marker([S.pin.lat, S.pin.lon], { icon: pinIcon, draggable: true, autoPan: true, zIndexOffset: 1000 }).addTo(map);
+const rays = L.layerGroup().addTo(map);
+pinMk.on("dragend", () => setPin(pinMk.getLatLng(), null));
+map.on("contextmenu", e => setPin(e.latlng, null));       // tenere premuto (telefono) o tasto destro (PC)
+map.on("zoomend moveend", () => { LS.set("zoom", map.getZoom()); drawRays(); });
+
+function viewLen() { const b = map.getBounds(); return map.distance(b.getNorthWest(), b.getSouthEast()); }
+function drawRays() {
+  rays.clearLayers();
+  if (!S.day) return;
+  const P = S.pin, L0 = viewLen(), s = S.now;
+  const line = (az, len, st) => { const q = AP.destination(P, az, len); L.polyline([[P.lat, P.lon], [q.lat, q.lon]], { interactive: false, ...st }).addTo(rays); return q; };
+  const label = (az, len, txt, col) => { const q = AP.destination(P, az, len);
+    L.marker([q.lat, q.lon], { interactive: false, icon: L.divIcon({ className: "", iconSize: [24, 24], iconAnchor: [12, 12], html: `<div class="lbl" style="color:${col}">${txt}</div>` }) }).addTo(rays); };
+  const D = S.day;
+  if (S.themes.has("sunmoon")) {
+    if (D.sunRise) line(D.sunRise.az, L0, { color: "#f4a259", weight: 6, opacity: .9 });
+    if (D.sunSet) line(D.sunSet.az, L0, { color: "#e0603a", weight: 6, opacity: .9 });
+    if (D.moonRise) line(D.moonRise.az, L0, { color: "#e9d8a6", weight: 3.5, opacity: .9 });
+    if (D.moonSet) line(D.moonSet.az, L0, { color: "#9fb8d8", weight: 3.5, opacity: .9 });
+    if (s) {
+      line(s.sunAz, L0, { color: "#ffd27a", weight: 2, dashArray: s.sunAlt > 0 ? null : "4 6", opacity: s.sunAlt > 0 ? 1 : .6 });
+      line(s.moonAz, L0, { color: "#ffffff", weight: 2, dashArray: s.moonAlt > 0 ? null : "4 6", opacity: s.moonAlt > 0 ? 1 : .6 });
+      label(s.sunAz, L0 * 0.22, "☀︎", "#ffd27a"); label(s.moonAz, L0 * 0.22, "☾", "#ffffff");
+    }
+  }
+  if (S.themes.has("mw") && s) {
+    const ok = s.gcAlt > 0 && s.sunAlt < -18;
+    line(s.gcAz, L0, { color: "#b48cff", weight: ok ? 3 : 2, dashArray: ok ? "10 6" : "3 8", opacity: s.gcAlt > 0 ? 1 : .55 });
+    label(s.gcAz, L0 * 0.3, "✦", "#b48cff");
+  }
+  if (S.heading != null) line(S.heading, L0, { color: "#7ee0a1", weight: 2.5, opacity: .95 });
+}
+
+// ---------- punto di ripresa: fuso orario e quota dal punto (Open-Meteo) ----------
+let tzReq = 0;
+async function setPin(ll, name, fly) {
+  S.pin = { lat: +(+ll.lat).toFixed(6), lon: +(+(ll.lon ?? ll.lng)).toFixed(6) }; S.name = name || "";
+  LS.set("pin", S.pin); LS.set("name", S.name);
+  pinMk.setLatLng([S.pin.lat, S.pin.lon]);
+  if (fly) map.setView([S.pin.lat, S.pin.lon], Math.max(map.getZoom(), 12));
+  S.elev = null; showPlace(); recalc();
+  const my = ++tzReq;
+  try {
+    const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${S.pin.lat}&longitude=${S.pin.lon}&timezone=auto&forecast_days=1&daily=sunrise`);
+    if (!r.ok) throw new Error(r.status);
+    const j = await r.json(); if (my !== tzReq) return;
+    S.elev = j.elevation ?? null;
+    if (j.timezone && j.timezone !== "GMT") { S.zone = j.timezone; S.zoneSure = true; }
+  } catch (e) { S.zoneSure = false; if (my === tzReq) toast("Fuso orario del punto non trovato: uso quello del telefono."); }
+  if (my === tzReq) { showPlace(); recalc(); }
+}
+function showPlace() {
+  const c = S.pin.lat.toFixed(4) + ", " + S.pin.lon.toFixed(4);
+  $("place").innerHTML = `<b>${esc(S.name || c)}</b> ${S.name ? "· " + c : ""}${S.elev != null ? " · " + Math.round(S.elev) + " m" : ""} · ${esc(S.zone)}${S.zoneSure ? "" : " (telefono)"}`;
+}
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+// ---------- barra "sopra l'orizzonte" ----------
+function moonSVG(k, waxing, size = 24) {      // fase disegnata; lato illuminato a destra se crescente (emisfero nord)
+  const r = size / 2 - 1, c = size / 2, rightLit = waxing !== (S.pin.lat < 0), rx = r * Math.abs(1 - 2 * k);
+  const so = rightLit ? 1 : 0, st = ((k < 0.5) === rightLit) ? 0 : 1;
+  return `<svg width="${size}" height="${size}"><circle cx="${c}" cy="${c}" r="${r}" fill="#2a3342"/>` +
+    `<path d="M${c},${c - r} A${r},${r} 0 0 ${so} ${c},${c + r} A${rx},${r} 0 0 ${st} ${c},${c - r}Z" fill="#e9d8a6"/></svg>`;
+}
+function renderHorizon() {
+  const s = S.now; if (!s) return;
+  const sunOn = S.themes.has("sunmoon"), mwOn = S.themes.has("mw");
+  const set = (id, show, up, v, sub) => { const el = $(id); el.hidden = !show; el.classList.toggle("down", !up);
+    el.querySelector(".v").textContent = v; el.querySelector(".s").textContent = sub; };
+  set("hSun", sunOn, s.sunAlt > -0.8, `${s.sunAlt.toFixed(0)}° ${Math.round(s.sunAz)}°`, AP.lightLabel(s.sunAlt) + " · " + dirName(s.sunAz));
+  $("hMoon").querySelector(".ic").innerHTML = moonSVG(s.illum, s.waxing);
+  set("hMoon", sunOn, s.moonAlt > 0, `${s.moonAlt.toFixed(0)}° ${Math.round(s.moonAz)}°`, `${Math.round(s.illum * 100)}% ${s.waxing ? "crescente" : "calante"}`);
+  let sub;
+  if (s.gcAlt <= 0) sub = "nucleo sotto l'orizzonte";
+  else if (s.sunAlt >= -18) sub = mwTilt(s).name + " · cielo non buio";
+  else sub = mwTilt(s).name + (s.moonAlt > 0 && s.illum > 0.3 ? " · c'è la luna" : " · visibile");
+  set("hMw", mwOn, s.gcAlt > 0 && s.sunAlt < -18, `${s.gcAlt.toFixed(0)}° ${Math.round(s.gcAz)}°`, sub);
+  $("horizon").style.gridTemplateColumns = `repeat(${(sunOn ? 2 : 0) + (mwOn ? 1 : 0) || 1},minmax(0,1fr))`;
+  layoutVars();
+}
+function renderEvents() {
+  const D = S.day, out = [];
+  const ev = (col, txt, t) => out.push(`<button class="ev" type="button" ${t ? `data-t="${t}"` : ""}><i style="background:${col}"></i>${txt}</button>`);
+  const tm = e => e ? fTime(e.t) + " " + Math.round(e.az) + "°" : "—";
+  if (S.themes.has("sunmoon")) {
+    ev("#f4a259", "☀︎↑ " + tm(D.sunRise), D.sunRise?.t); ev("#e0603a", "☀︎↓ " + tm(D.sunSet), D.sunSet?.t);
+    ev("#e9d8a6", "☾↑ " + tm(D.moonRise), D.moonRise?.t); ev("#9fb8d8", "☾↓ " + tm(D.moonSet), D.moonSet?.t);
+  }
+  if (S.themes.has("mw")) {
+    if (!D.mwWin.length) ev("#b48cff", "✦ nucleo non visibile al buio", null);
+    for (const w of D.mwWin) ev("#b48cff", `✦ buio + nucleo ${fTime(w.a)}–${w.b >= D.t1 ? "24:00" : fTime(w.b)}`, w.a);
+    ev("#6a4fa0", "✦↑ " + tm(D.gcRise), D.gcRise?.t); ev("#6a4fa0", "✦↓ " + tm(D.gcSet), D.gcSet?.t);
+  }
+  $("events").innerHTML = out.join("");
+}
+$("events").onclick = e => { const b = e.target.closest("[data-t]"); if (b) setTime(+b.dataset.t); };
+
+// ---------- striscia del tempo ----------
+const PXH = 96, strip = $("strip"), cv = $("cv");
+const SKY = [[6, "#4f86c6"], [-0.8, "#d9973f"], [-4, "#3557a8"], [-6, "#283f7a"], [-12, "#1b2a52"], [-18, "#121a33"], [-90, "#070a14"]];
+const skyCol = a => SKY.find(x => a > x[0])[1];
+function drawStrip() {
+  const D = S.day, W = (D.t1 - D.t0) / 3600000 * PXH, H = 52, dpr = Math.min(3, window.devicePixelRatio || 1), half = strip.clientWidth / 2;
+  $("stripIn").style.width = (W + 2 * half) + "px"; cv.style.left = half + "px";
+  cv.style.width = W + "px"; cv.style.height = H + "px"; cv.width = Math.round(W * dpr); cv.height = H * dpr;
+  const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  const x = t => (t - D.t0) / 3600000 * PXH, w = 300000 / 3600000 * PXH + 0.6;
+  for (const s of D.samples) {
+    const X = x(s.t) - w / 2;
+    g.fillStyle = skyCol(s.sunAlt); g.fillRect(X, 0, w, 22);
+    if (S.themes.has("sunmoon") && s.moonAlt > 0) { g.fillStyle = `rgba(233,216,166,${0.25 + 0.75 * s.illum})`; g.fillRect(X, 24, w, 6); }
+    if (S.themes.has("mw") && s.gcAlt > 0) { g.fillStyle = s.sunAlt < -18 ? "#b48cff" : "rgba(180,140,255,.3)"; g.fillRect(X, 32, w, 6); }
+  }
+  g.font = "11px 'JetBrains Mono', monospace"; g.textAlign = "center";
+  for (let t = D.t0; t <= D.t1 + 1; t += 900000) {
+    const lt = new Date(t + tzOffset(S.zone, t) * 60000), mi = lt.getUTCMinutes(), X = Math.round(x(t)) + 0.5;
+    g.fillStyle = mi === 0 ? "rgba(255,255,255,.75)" : "rgba(255,255,255,.3)"; g.fillRect(X, 0, 1, mi === 0 ? 10 : 5);
+    if (mi === 0) { g.fillStyle = "#c9d2de"; g.fillText(String(lt.getUTCHours()).padStart(2, "0"), X, 50); }
+  }
+}
+strip.addEventListener("scroll", () => {
+  if (!S.day || setTime.busy) return;
+  const t = S.day.t0 + Math.round(strip.scrollLeft / PXH * 60) * 60000;
+  if (t === S.t) return;
+  S.t = Math.min(t, S.day.t1); renderNow();
+}, { passive: true });
+
+// ---------- aggiornamenti ----------
+function recalc() { computeDay(); drawStrip(); renderEvents(); placeStrip(); renderNow(); $("dateTxt").textContent = fDate(S.t);
+  const [y, m, d] = ymd(S.t); $("dateIn").value = `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`; }
+function placeStrip() { setTime.busy = true; strip.scrollLeft = (S.t - S.day.t0) / 3600000 * PXH; requestAnimationFrame(() => setTime.busy = false); }
+function renderNow() { S.now = skyAt(S.t); $("tLabel").textContent = fTime(S.t); renderHorizon(); drawRays(); }
+function setTime(t) {
+  const sameDay = S.day && t >= S.day.t0 && t < S.day.t1;
+  S.t = t; if (sameDay) { placeStrip(); renderNow(); } else recalc();
+}
+function shiftDay(n) { const [y, m, d] = ymd(S.t); const off = S.t - midnight(y, m, d); const nd = new Date(Date.UTC(y, m - 1, d + n));
+  setTime(midnight(nd.getUTCFullYear(), nd.getUTCMonth() + 1, nd.getUTCDate()) + off); }
+$("bPrev").onclick = () => shiftDay(-1); $("bNext").onclick = () => shiftDay(1);
+$("bNow").onclick = () => setTime(Date.now());
+$("dateIn").onchange = e => { const v = e.target.value; if (!v) return; const [y, m, d] = v.split("-").map(Number);
+  const [y0, m0, d0] = ymd(S.t); setTime(midnight(y, m, d) + (S.t - midnight(y0, m0, d0))); };
+
+// ---------- temi ----------
+function renderThemes() { for (const b of document.querySelectorAll(".chip")) b.classList.toggle("on", S.themes.has(b.dataset.th)); }
+$("themes").onclick = e => {
+  const b = e.target.closest(".chip"); if (!b) return;
+  if (b.classList.contains("soon")) { toast(b.textContent.replace(" · presto", "") + ": arriva in una prossima sessione."); return; }
+  const th = b.dataset.th; S.themes.has(th) ? S.themes.delete(th) : S.themes.add(th); LS.set("themes", [...S.themes]);
+  renderThemes(); drawStrip(); renderEvents(); renderNow();
+};
+
+// ---------- GPS e bussola (funzionano solo su https) ----------
+$("bGps").onclick = () => {
+  if (!navigator.geolocation) return toast("Questo browser non dà la posizione.");
+  if (!window.isSecureContext) return toast("Il GPS funziona solo dalla pagina su https (GitHub Pages).");
+  toast("Cerco la posizione…", 8000);
+  navigator.geolocation.getCurrentPosition(p => { setPin({ lat: p.coords.latitude, lon: p.coords.longitude }, "La mia posizione", true);
+    toast(`Posizione trovata (±${Math.round(p.coords.accuracy)} m).`); },
+    e => toast("Posizione non disponibile: " + e.message), { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 });
+};
+let compassOn = false;
+function onOrient(e) {
+  let h = null;
+  if (typeof e.webkitCompassHeading === "number") h = e.webkitCompassHeading;                // iPhone
+  else if (e.absolute && e.alpha != null) h = (360 - e.alpha + (screen.orientation?.angle || 0)) % 360;  // Android
+  if (h == null) return;
+  S.heading = h; $("compassPill").textContent = "🧭 " + fmtAz(h);
+  if (!onOrient.raf) onOrient.raf = requestAnimationFrame(() => { onOrient.raf = 0; drawRays(); });
+}
+$("bCompass").onclick = async () => {
+  if (compassOn) { compassOn = false; S.heading = null; $("compassPill").hidden = true; $("bCompass").classList.remove("on");
+    removeEventListener("deviceorientation", onOrient); removeEventListener("deviceorientationabsolute", onOrient); drawRays(); return; }
+  if (!window.isSecureContext) return toast("La bussola funziona solo dalla pagina su https (GitHub Pages).");
+  try { if (typeof DeviceOrientationEvent !== "undefined" && DeviceOrientationEvent.requestPermission) {
+      if (await DeviceOrientationEvent.requestPermission() !== "granted") return toast("Permesso bussola negato."); } }
+  catch (e) { return toast("Bussola: " + e.message); }
+  compassOn = true; $("bCompass").classList.add("on"); $("compassPill").hidden = false; $("compassPill").textContent = "🧭 …";
+  addEventListener("deviceorientationabsolute", onOrient); addEventListener("deviceorientation", onOrient);
+  toast("Bussola attiva: linea verde. Errore tipico 5–10°: tieni il telefono in piano, lontano da metallo.", 5000);
+  setTimeout(() => { if (compassOn && S.heading == null) toast("Nessun dato dalla bussola su questo dispositivo."); }, 3000);
+};
+$("bCenter").onclick = () => setPin(map.getCenter(), null);
+
+// ---------- ricerca luogo (Nominatim, poi Photon: dati OpenStreetMap) ----------
+$("bSearch").onclick = () => { $("sheet").hidden = false; $("q").focus(); };
+$("bClose").onclick = () => $("sheet").hidden = true;
+$("sheet").onclick = e => { if (e.target.id === "sheet") $("sheet").hidden = true; };
+async function geocode(q) {
+  try { const r = await fetch("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&accept-language=it&q=" + encodeURIComponent(q));
+    if (r.ok) return (await r.json()).map(x => ({ lat: +x.lat, lon: +x.lon, name: x.display_name })); } catch {}
+  const r = await fetch("https://photon.komoot.io/api/?limit=6&q=" + encodeURIComponent(q));
+  if (!r.ok) throw new Error("ricerca luoghi: " + r.status);
+  return (await r.json()).features.map(f => ({ lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0],
+    name: [f.properties.name, f.properties.city, f.properties.state, f.properties.country].filter(Boolean).join(", ") }));
+}
+let found = [];
+$("q").addEventListener("keydown", async e => {
+  if (e.key !== "Enter") return;
+  const q = $("q").value.trim(); if (!q) return;
+  const m = q.match(/^\s*(-?\d+(?:\.\d+)?)\s*[,; ]\s*(-?\d+(?:\.\d+)?)\s*$/);
+  if (m) { $("sheet").hidden = true; return setPin({ lat: +m[1], lon: +m[2] }, null, true); }
+  $("results").textContent = "Cerco…";
+  try { found = await geocode(q);
+    $("results").innerHTML = found.length ? found.map((f, i) => `<div data-i="${i}">${esc(f.name)}</div>`).join("") : "Nessun risultato.";
+  } catch (err) { $("results").textContent = "Errore: " + err.message; }
+});
+$("results").onclick = e => { const d = e.target.closest("[data-i]"); if (!d) return; const f = found[+d.dataset.i];
+  $("sheet").hidden = true; setPin(f, f.name.split(",")[0], true); };
+
+// ---------- impaginazione ----------
+function layoutVars() {
+  document.documentElement.style.setProperty("--topH", $("top").offsetHeight + "px");
+  document.documentElement.style.setProperty("--botH", $("bottom").offsetHeight + "px");
+}
+new ResizeObserver(() => { layoutVars(); }).observe(document.body);
+addEventListener("resize", () => { if (S.day) { drawStrip(); placeStrip(); } });
+
+// ---------- avvio (accetta ?lat=..&lon=..&t=ISO) ----------
+(function start() {
+  const u = new URLSearchParams(location.search);
+  if (u.has("lat") && u.has("lon")) { S.pin = { lat: +u.get("lat"), lon: +u.get("lon") }; S.name = u.get("name") || ""; }
+  if (u.has("t") && !isNaN(Date.parse(u.get("t")))) S.t = Date.parse(u.get("t"));
+  renderThemes(); layoutVars();
+  setPin(S.pin, S.name, true);
+  if (!window.isSecureContext) toast("Aperta dal PC come file: GPS e bussola non funzionano qui.", 4000);
+})();
+</script>
+</body>
+</html>

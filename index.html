@@ -1,0 +1,1411 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Astro-planner</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400&display=swap">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/astronomy-engine@2.1.19/astronomy.browser.min.js"></script>
+<script src="core.js"></script>
+<script src="dso.js"></script>
+<style>
+/* Layout: mappa a sinistra, pannello a schede a destra; su telefono uno sotto l'altro. Tema notturno fisso (si usa al buio). */
+:root{
+  --bg:#0d1117; --panel:#151b24; --line:#263142; --fg:#e6e9ef; --muted:#8b97a8;
+  --moon:#e9d8a6; --sun:#f4a259; --sky:#6fa8dc; --warn:#e07a5f; --ok:#81b29a;
+  --f-display:"Space Grotesk",system-ui,sans-serif; --f-body:Inter,system-ui,sans-serif; --f-data:"JetBrains Mono",ui-monospace,Consolas,monospace;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 var(--f-body)}
+body{display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:8px max(16px,env(safe-area-inset-right,0px)) 8px max(16px,env(safe-area-inset-left,0px));border-bottom:1px solid var(--line)}
+header h1{font:700 20px var(--f-display);margin:0;letter-spacing:.01em}
+header .sub{color:var(--muted);flex:1}
+header label{flex-direction:row;align-items:center;gap:6px;flex:0 0 auto}
+.layout{display:grid;grid-template-columns:1fr minmax(360px,480px);flex:1;min-height:0}
+#map{min-height:300px}
+.panel{overflow-y:auto;border-left:1px solid var(--line);background:var(--panel);min-width:0;display:flex;flex-direction:column}
+.tabs{display:flex;gap:2px;padding:8px 10px 0;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--panel);z-index:2;overflow-x:auto}
+.tab{border:0;border-bottom:2px solid transparent;border-radius:0;background:none;color:var(--muted);padding:8px 10px;white-space:nowrap}
+.tab.active{color:var(--moon);border-bottom-color:var(--moon)}
+.pane{display:flex;flex-direction:column;gap:18px;padding:14px 16px 24px}
+h2{font:500 15px var(--f-display);margin:0 0 8px;color:var(--moon);letter-spacing:.03em;text-transform:uppercase}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-bottom:8px}
+label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--muted);flex:1 1 120px;min-width:0}
+label.check{flex-direction:row;align-items:center;gap:6px;font-size:13px;color:var(--fg)}
+input,select,button{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:7px 9px;min-width:0}
+input[type=checkbox]{padding:0;width:16px;height:16px}
+input:focus,select:focus,button:focus-visible{outline:2px solid var(--sky);outline-offset:1px}
+button{cursor:pointer;background:#1d2633}
+button.primary{background:var(--moon);color:#1a1a1a;border-color:var(--moon);font-weight:600}
+button.active{border-color:var(--sky);color:var(--sky)}
+button:disabled{opacity:.5;cursor:default}
+.info{font-family:var(--f-data);font-size:12.5px;display:grid;grid-template-columns:auto 1fr;gap:3px 12px;margin:0}
+.info dt{color:var(--muted)} .info dd{margin:0;font-variant-numeric:tabular-nums}
+.note{font-size:12px;color:var(--muted);margin:4px 0}
+.warn{color:var(--warn);font-size:12.5px}
+.good{color:var(--ok)}
+.tablewrap{overflow-x:auto;max-height:420px;overflow-y:auto}
+table{border-collapse:collapse;width:100%;font-family:var(--f-data);font-size:12px;font-variant-numeric:tabular-nums}
+th,td{padding:5px 6px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+td.l,th.l{text-align:left}
+th{color:var(--muted);font-weight:400;position:sticky;top:0;background:var(--panel)}
+tr.hit{cursor:pointer} tr.hit:hover,tr.sel{background:#1f2a38}
+tr.perfect td:first-child{color:var(--ok)}
+canvas{width:100%;background:#0a0e14;border:1px solid var(--line);border-radius:6px;display:block}
+progress{width:100%}
+a{color:var(--sky)}
+.credits{font-size:11.5px;color:var(--muted);padding:0 16px 30px}
+@media (max-width:760px){
+  .layout{grid-template-columns:1fr;flex:none}
+  #map{height:50vh}
+  .panel{border-left:0;overflow:visible}
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>Astro-planner</h1><span class="sub">luna e sole dietro un soggetto · cielo profondo</span>
+  <a href="planner.html" style="color:var(--moon);text-decoration:none;font-weight:600">📱 Planner ›</a>
+  <label>Fuso orario <select id="tz"></select></label>
+</header>
+<div class="layout">
+  <div id="map"></div>
+  <div class="panel">
+    <nav class="tabs">
+      <button class="tab" data-tab="tScan" type="button">Scopri</button>
+      <button class="tab active" data-tab="tAlign" type="button">Allinea</button>
+      <button class="tab" data-tab="tFind" type="button">Dove mettermi</button>
+      <button class="tab" data-tab="tDeep" type="button">Cielo profondo</button>
+      <button class="tab" data-tab="tGear" type="button">Attrezzatura</button>
+    </nav>
+
+    <!-- ===================== SCOPRI: cosa si allinea attorno a me o in una zona ===================== -->
+    <div class="pane" id="tScan" hidden>
+      <section>
+        <h2>1 · Dove</h2>
+        <div class="row">
+          <button id="sHere" type="button">📍 Qui (GPS)</button>
+          <button id="sPlan" type="button">🗺 Pianifica una zona</button>
+          <button id="sBachtel" type="button" title="Torre del Bachtel (Swisscom), 75 m secondo OpenStreetMap">Esempio: Bachtel</button>
+        </div>
+        <div id="sPlanBox" hidden>
+          <div class="row">
+            <label>Cerca un luogo<input id="sPlace" placeholder="es. Hinwil, Bachtel, Pfäffikersee"></label>
+            <button id="sPlaceGo" type="button">Cerca</button>
+          </div>
+          <div class="row" id="sPlaceRow" hidden><label>Trovati<select id="sPlaceSel"></select></label></div>
+          <div class="row">
+            <button id="sPick" type="button">🎯 Clicca sulla mappa</button>
+            <button id="sMapC" type="button">Usa il centro della mappa</button>
+          </div>
+        </div>
+        <div class="row">
+          <label>Centro (lat, lon)<input id="sCenter" placeholder="47.2947, 8.8863"></label>
+          <label>Raggio (km)<input id="sRadius" type="number" value="40" min="1" max="60" step="5" data-keep></label>
+        </div>
+        <p class="note" id="sWhere">Premi «Qui» per usare la tua posizione, oppure «Pianifica» per scegliere una zona.</p>
+        <dl class="info" id="sNow"></dl>
+      </section>
+
+      <section>
+        <h2>2 · Cosa cerco</h2>
+        <div class="row">
+          <label class="check"><input type="checkbox" id="sCatPeak" checked data-keep> Cime</label>
+          <label class="check"><input type="checkbox" id="sCatTower" checked data-keep> Torri e antenne</label>
+          <label class="check"><input type="checkbox" id="sCatChurch" checked data-keep> Chiese</label>
+          <label class="check"><input type="checkbox" id="sCatCastle" data-keep> Castelli</label>
+          <label class="check"><input type="checkbox" id="sCatLight" data-keep> Fari</label>
+        </div>
+        <div class="row">
+          <label>Astro<select id="sBody" data-keep><option value="Moon">Luna</option><option value="Sun">Sole</option></select></label>
+          <label>Dove<select id="sTarget" data-keep>
+            <option value="center">Centro sulla cima</option>
+            <option value="sit">Appoggiata sulla cima</option>
+            <option value="mid">Dietro il soggetto (a metà)</option>
+            <option value="base">Alla base: sorge dalla collina dietro</option>
+          </select></label>
+        </div>
+        <div class="row" id="sMoonRow">
+          <label>Fase della luna<select id="sPhase" data-keep>
+            <option value="all">Tutte</option>
+            <option value="full">Piena o quasi (80–100%)</option>
+            <option value="cres">Falce (10–30%)</option>
+          </select></label>
+          <label>Crescente / calante<select id="sWax" data-keep><option value="all">Entrambe</option><option value="wax">Crescente</option><option value="wan">Calante</option></select></label>
+        </div>
+        <div class="row">
+          <label>Movimento<select id="sMotion" data-keep><option value="all">Sorge e tramonta</option><option value="rise">Solo quando sorge</option><option value="set">Solo quando tramonta</option></select></label>
+          <label id="sSunLbl">Sole<select id="sSun" data-keep>
+            <option value="">Qualsiasi</option>
+            <option value="6">Da ora d'oro in poi (sotto 6°)</option>
+            <option value="-0.8">Sole tramontato</option>
+            <option value="-4">Ora blu o più buio (sotto −4°)</option>
+            <option value="-12">Notte (sotto −12°)</option>
+          </select></label>
+        </div>
+        <div class="row">
+          <label>Tipo di ricerca<select id="sKind">
+            <option value="stay">Resto nel punto: cosa si allinea da qui?</option>
+            <option value="move">Mi sposto: dove mettermi nella zona?</option>
+          </select></label>
+        </div>
+        <div class="row" id="sStayRow">
+          <label>Posso spostarmi di lato fino a (m)<input id="sShift" type="number" value="300" step="50" min="0" data-keep></label>
+        </div>
+        <div class="row" id="sMoveRow" hidden>
+          <label>Distanza dal soggetto: min (km)<input id="sDMin" type="number" value="0.5" step="0.1" min="0.1" data-keep></label>
+          <label>max (km)<input id="sDMax" type="number" value="5" step="0.5" min="0.5" max="15" data-keep></label>
+          <label>Massimo soggetti<input id="sMaxSubj" type="number" value="20" min="1" max="200" data-keep></label>
+        </div>
+        <div class="row">
+          <label>Dal giorno<input id="sFrom" type="date"></label>
+          <label>Per giorni<input id="sDays" type="number" value="30" min="1" max="120" data-keep></label>
+          <label>Fotocamera dal suolo (m)<input class="camH" type="number" step="0.1" value="1.5"></label>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <button id="sGo" class="primary" type="button">Cerca</button>
+          <button id="sStop" type="button" hidden>Ferma</button>
+        </div>
+        <progress id="sProg" value="0" max="1" hidden></progress>
+        <p class="note" id="sStatus"></p>
+        <p class="note">«Resto nel punto»: controlla quali soggetti si vedono davvero dal centro (terreno incluso) e quando luna o sole passano dietro. «Mi sposto»: per ogni soggetto cerca i punti di ripresa nella fascia di distanza (più lento: circa 5 secondi per soggetto con 30 giorni, misurato il 18.12.2026). I soggetti trovati si ricordano per 7 giorni, così la seconda ricerca nella stessa zona parte subito.</p>
+      </section>
+
+      <section id="sResBox" hidden>
+        <h2>Occasioni</h2>
+        <p class="note" id="sSummary"></p>
+        <div class="row"><label>Meteo<select id="sWxF" data-keep>
+          <option value="all">Mostra tutto</option>
+          <option value="60">Solo con nuvole previste ≤ 60%</option>
+          <option value="30">Solo con nuvole previste ≤ 30%</option>
+        </select></label>
+        <button type="button" id="sExport">📱 Esporta per l'iPhone</button></div>
+        <p class="note" id="sExportNote"></p>
+        <div class="tablewrap"><table>
+          <thead><tr><th>Data</th><th>Ora</th><th class="l">Soggetto</th><th>Distanza</th><th>Fase</th><th>Luce</th><th>Nuvole</th><th class="l">Nota</th></tr></thead>
+          <tbody id="sRows"></tbody>
+        </table></div>
+        <p class="note">Clicca una riga: si apre il dettaglio con la scena (scheda Allinea per «resto qui», Dove mettermi per «mi sposto»). Nuvole: copertura totale prevista da Open-Meteo all'ora più vicina, solo per i prossimi 16 giorni (oltre: —). Le previsioni oltre pochi giorni sono poco affidabili. Altezze con * = stimate (manca il dato in OpenStreetMap): controllale.</p>
+      </section>
+
+      <section id="sWxBox" hidden>
+        <h2>Meteo delle prossime notti</h2>
+        <p class="note" id="sWxNote"></p>
+        <div class="tablewrap"><table>
+          <thead><tr><th>Notte del</th><th>Buio</th><th>Nuvole</th><th>Basse / medie / alte</th><th>Pioggia</th><th>Luna</th></tr></thead>
+          <tbody id="sWxBody"></tbody>
+        </table></div>
+        <p class="note">Nuvole: media delle ore di buio (sole sotto −12°, o sotto −6° se non scende di più). Pioggia: probabilità massima in quelle ore. Luna: illuminata a metà notte e ore di buio senza luna.</p>
+      </section>
+    </div>
+
+    <!-- ===================== ALLINEA: io sto qui, quando? ===================== -->
+    <div class="pane" id="tAlign">
+      <section>
+        <h2>1 · Punti</h2>
+        <div class="row">
+          <button id="modeCam" type="button">📷 Metti fotocamera</button>
+          <button class="modeSubj" type="button">⛪ Metti soggetto</button>
+        </div>
+        <p class="note modeHint">Premi un pulsante e poi clicca sulla mappa. I segnaposto si possono trascinare.</p>
+        <div class="row">
+          <label>Fotocamera (lat, lon)<input id="camLL" placeholder="46.0199, 7.7476"></label>
+          <label>Soggetto (lat, lon)<input class="subjLL" placeholder="45.9764, 7.6586"></label>
+        </div>
+        <div class="row">
+          <label>Fotocamera dal suolo (m)<input class="camH" type="number" step="0.1" value="1.5"></label>
+          <label>Altezza soggetto dal suolo (m)<input class="subjH" type="number" step="1" value="0"></label>
+          <label>Quota cima m s.l.m. (facoltativa)<input class="subjAbs" type="number" step="1" placeholder="dal DEM"></label>
+        </div>
+        <div class="row">
+          <label>Profilo terreno fino a (km)<input id="profKm" type="number" step="5" value="30"></label>
+          <button id="btnGeo" class="primary" type="button">Calcola geometria</button>
+        </div>
+        <p class="note">Chiesa, torre o antenna: metti la sua altezza. Vetta di montagna: altezza 0 e, se la sai, la quota esatta (il modello del terreno smussa le cime: sul Cervino dà 4280 m invece di 4478).</p>
+      </section>
+
+      <section id="geoBox" hidden>
+        <h2>Geometria</h2>
+        <dl class="info" id="geoInfo"></dl>
+        <p class="warn" id="geoWarn"></p>
+      </section>
+
+      <section>
+        <h2>2 · Cerca le date</h2>
+        <div class="row">
+          <label>Astro<select id="body"><option value="Moon">Luna</option><option value="Sun">Sole</option></select></label>
+          <label>Dove<select id="fTarget">
+            <option value="center">Centro sulla cima</option>
+            <option value="sit">Appoggiata sulla cima</option>
+            <option value="mid">Dietro il soggetto (a metà)</option>
+            <option value="base">Alla base: sorge dalla collina dietro</option>
+          </select></label>
+        </div>
+        <div class="row">
+          <label>Dal giorno<input id="fromDate" type="date"></label>
+          <label>Per giorni<input id="days" type="number" value="365" min="1" max="1500"></label>
+          <label>Tolleranza direzione ± (°)<input id="tol" type="number" step="0.1" value="1.5"></label>
+        </div>
+        <div class="row"><button id="btnSearch" class="primary" type="button" disabled>Cerca</button></div>
+        <progress id="prog" value="0" max="1" hidden></progress>
+        <p class="note">Cerca i momenti in cui l'astro è all'altezza giusta e tiene quelli in cui la direzione è entro la tolleranza. La luna è larga circa 0,5°.</p>
+      </section>
+
+      <section id="resBox" hidden>
+        <h2>Risultati</h2>
+        <p class="note" id="resSummary"></p>
+        <div class="tablewrap"><table>
+          <thead><tr><th>Data</th><th>Ora</th><th>Azimut</th><th>Δ</th><th>Sposta</th><th id="thExtra">Luna</th><th>Luce</th><th>Nuvole</th></tr></thead>
+          <tbody id="resBody"></tbody>
+        </table></div>
+        <p class="note">Δ: quanto l'astro è a destra (+) o a sinistra (−) del soggetto. Sposta: di quanti metri muoverti di lato perché sia perfettamente dietro. Clicca una riga per la scena.</p>
+      </section>
+
+      <section id="viewBox" hidden>
+        <h2>Vista dalla fotocamera</h2>
+        <div class="row"><label>Inquadratura con<select class="rigSel" id="fRig"></select></label></div>
+        <canvas id="view" width="800" height="440"></canvas>
+        <p class="note" id="viewNote"></p>
+      </section>
+    </div>
+
+    <!-- ===================== DOVE METTERMI: ricerca inversa ===================== -->
+    <div class="pane" id="tFind" hidden>
+      <section>
+        <h2>1 · Soggetto</h2>
+        <div class="row"><button class="modeSubj" type="button">⛪ Metti soggetto</button></div>
+        <p class="note modeHint">Premi il pulsante e clicca sulla mappa (es. l'antenna sulla collina).</p>
+        <div class="row">
+          <label>Soggetto (lat, lon)<input class="subjLL"></label>
+          <label>Altezza dal suolo (m)<input class="subjH" type="number" step="1" value="0"></label>
+          <label>Quota cima (facolt.)<input class="subjAbs" type="number" step="1" placeholder="dal DEM"></label>
+        </div>
+      </section>
+
+      <section>
+        <h2>2 · Cosa voglio</h2>
+        <div class="row">
+          <label>Astro<select id="iBody" data-keep><option value="Moon">Luna</option><option value="Sun">Sole</option></select></label>
+          <label>Dove<select id="iTarget" data-keep>
+            <option value="center">Centro sulla cima</option>
+            <option value="sit">Appoggiata sulla cima</option>
+            <option value="mid">Dietro il soggetto (a metà)</option>
+            <option value="base">Alla base: sorge dalla collina dietro</option>
+          </select></label>
+        </div>
+        <div class="row" id="iMoonRow">
+          <label>Fase della luna<select id="iPhase" data-keep>
+            <option value="all">Tutte</option>
+            <option value="full">Piena o quasi (80–100%)</option>
+            <option value="cres">Falce (10–30%)</option>
+            <option value="custom">Scelgo io</option>
+          </select></label>
+          <label>Crescente / calante<select id="iWax" data-keep><option value="all">Entrambe</option><option value="wax">Crescente</option><option value="wan">Calante</option></select></label>
+        </div>
+        <div class="row" id="iCustomRow" hidden>
+          <label>Illuminata da (%)<input id="iPhMin" type="number" min="0" max="100" value="40" data-keep></label>
+          <label>a (%)<input id="iPhMax" type="number" min="0" max="100" value="60" data-keep></label>
+        </div>
+        <div class="row">
+          <label>Movimento<select id="iMotion" data-keep><option value="all">Sorge e tramonta</option><option value="rise">Solo quando sorge</option><option value="set">Solo quando tramonta</option></select></label>
+          <label id="iSunLbl">Sole<select id="iSun" data-keep>
+            <option value="">Qualsiasi</option>
+            <option value="6">Da ora d'oro in poi (sotto 6°)</option>
+            <option value="-0.8">Sole tramontato</option>
+            <option value="-4">Ora blu o più buio (sotto −4°)</option>
+            <option value="-12">Notte (sotto −12°)</option>
+          </select></label>
+        </div>
+        <label class="check"><input id="iRidge" type="checkbox" data-keep> Solo quando spunta (o sparisce) dalla cresta dietro il soggetto</label>
+        <p class="note">Per «la luna sorge dietro l'antenna sulla collina»: Dove = «Alla base», e spunta «Solo quando spunta dalla cresta». Per «la luna passa dietro l'antenna»: «Dietro il soggetto (a metà)».</p>
+        <p class="note">Falce crescente: si vede la sera, a ovest, mentre tramonta. Falce calante: all'alba, a est, mentre sorge. Luna piena: sorge al tramonto del sole.</p>
+      </section>
+
+      <section>
+        <h2>3 · Area e periodo</h2>
+        <div class="row">
+          <label>Distanza minima (km)<input id="iDMin" type="number" step="0.1" value="0.5" min="0.1" data-keep></label>
+          <label>Distanza massima (km)<input id="iDMax" type="number" step="0.5" value="6" min="0.5" max="25" data-keep></label>
+          <label>Fotocamera dal suolo (m)<input class="camH" type="number" step="0.1" value="1.5"></label>
+        </div>
+        <div class="row">
+          <label>Dal giorno<input id="iFrom" type="date"></label>
+          <label>Per giorni<input id="iDays" type="number" value="90" min="1" max="730" data-keep></label>
+        </div>
+        <label class="check"><input id="iRoads" type="checkbox" checked data-keep> Cerca strade e parcheggi vicini (OpenStreetMap)</label>
+        <label class="check"><input id="iTracks" type="checkbox" data-keep> Conta anche le strade sterrate</label>
+        <div class="row" style="margin-top:8px">
+          <button id="iGo" class="primary" type="button">Trova dove e quando</button>
+          <button id="iStop" type="button" hidden>Ferma</button>
+        </div>
+        <progress id="iProg" value="0" max="1" hidden></progress>
+        <p class="note" id="iStatus"></p>
+      </section>
+
+      <section id="iResBox" hidden>
+        <h2>Occasioni</h2>
+        <p class="note" id="iSummary"></p>
+        <div class="tablewrap"><table>
+          <thead><tr><th>Data</th><th>Ora</th><th>Fase</th><th>Luce</th><th>Distanza</th><th>Strada</th><th>Nuvole</th><th class="l">Nota</th></tr></thead>
+          <tbody id="iBody2"></tbody>
+        </table></div>
+        <p class="note">Ogni occasione è una serie di punti: minuto per minuto, il punto da cui l'astro è nella posizione voluta. Sulla mappa: puntini colorati dal primo (blu) all'ultimo (giallo). Clicca un puntino per vedere quel momento.</p>
+      </section>
+
+      <section id="iPtBox" hidden>
+        <h2>Punto scelto</h2>
+        <dl class="info" id="iPtInfo"></dl>
+        <div class="row" style="margin-top:8px">
+          <button id="iVerify" type="button">Verifica nella scheda Allinea</button>
+          <a id="iGmaps" target="_blank" rel="noopener">Apri in Google Maps</a>
+        </div>
+        <div class="row"><label>Inquadratura con<select class="rigSel" id="iRig"></select></label></div>
+        <canvas id="iView" width="800" height="440"></canvas>
+        <p class="note" id="iViewNote"></p>
+      </section>
+    </div>
+
+    <!-- ===================== CIELO PROFONDO ===================== -->
+    <div class="pane" id="tDeep" hidden>
+      <section>
+        <h2>Notte e posto</h2>
+        <div class="row">
+          <label>Posizione<select id="dPos" data-keep><option value="cam">Fotocamera (📷)</option><option value="map">Centro della mappa</option></select></label>
+          <label>Notte del<input id="dDate" type="date"></label>
+        </div>
+        <div class="row">
+          <label>Altezza minima (°)<input id="dMinAlt" type="number" value="25" min="0" max="80" data-keep></label>
+          <label>Tipo<select id="dType" data-keep>
+            <option value="neb">Nebulose</option><option value="gal">Galassie</option><option value="cl">Ammassi</option><option value="mw">Via Lattea (nucleo)</option><option value="all">Tutto</option>
+          </select></label>
+          <label>Attrezzatura<select class="rigSel" id="dRig"></select></label>
+          <label>Mostra<select id="dShow" data-keep><option value="known">I più noti (Messier e con nome)</option><option value="all">Tutto il catalogo</option></select></label>
+        </div>
+        <div class="row"><button id="dGo" class="primary" type="button">Cosa fotografo?</button></div>
+        <p class="note" id="dPosNote"></p>
+      </section>
+      <section id="dResBox" hidden>
+        <h2>Notte</h2>
+        <dl class="info" id="dNight"></dl>
+        <p class="note" id="dWx"></p>
+        <h2 style="margin-top:14px">Oggetti</h2>
+        <div class="tablewrap"><table>
+          <thead><tr><th>Oggetto</th><th class="l">Nome</th><th class="l">Tipo</th><th>Dim.</th><th>Mag</th><th>Ore buio</th><th>Senza luna</th><th>Alt max</th><th>Luna</th><th>Nel campo</th></tr></thead>
+          <tbody id="dBody"></tbody>
+        </table></div>
+        <p class="note">Ore buio: ore con sole sotto −18° (o −12° se non fa mai buio del tutto) e oggetto sopra l'altezza minima. Senza luna: di quelle, con la luna sotto l'orizzonte. Luna: distanza dalla luna al momento migliore. Nel campo: quanto riempie il lato del fotogramma, o quanti scatti di mosaico servono.</p>
+      </section>
+      <section id="dObjBox" hidden>
+        <h2 id="dObjTitle"></h2>
+        <canvas id="dChart" width="800" height="300"></canvas>
+        <p class="note">Linea chiara: altezza dell'oggetto. Tratteggio: luna. Fondo più scuro = più buio. Linea rossa: altezza minima.</p>
+        <h2 style="margin-top:14px">Migliori notti (luna nuova) nei prossimi 12 mesi</h2>
+        <div class="tablewrap"><table>
+          <thead><tr><th>Luna nuova</th><th>Ore utili</th><th>Alt max</th><th>Ora migliore</th></tr></thead>
+          <tbody id="dMonths"></tbody>
+        </table></div>
+      </section>
+    </div>
+
+    <!-- ===================== ATTREZZATURA ===================== -->
+    <div class="pane" id="tGear" hidden>
+      <section>
+        <h2>Le mie combinazioni</h2>
+        <p class="note">Una combinazione = fotocamera + obiettivo o telescopio (anche uno smart telescope). I dati li inserisci tu, dalla scheda tecnica.</p>
+        <div class="row">
+          <label>Nome<input id="gName" placeholder="es. R5 + 600 mm"></label>
+          <label>Formato sensore<select id="gFormat"></select></label>
+        </div>
+        <div class="row">
+          <label>Sensore largo (mm)<input id="gSw" type="number" step="0.01"></label>
+          <label>Sensore alto (mm)<input id="gSh" type="number" step="0.01"></label>
+          <label>Pixel in larghezza<input id="gPw" type="number" step="1" placeholder="es. 8192"></label>
+        </div>
+        <div class="row">
+          <label>Focale (mm)<input id="gF" type="number" step="1"></label>
+          <label>Diaframma f/<input id="gN" type="number" step="0.1"></label>
+          <button id="gSave" class="primary" type="button">Aggiungi</button>
+          <button id="gCancel" type="button" hidden>Annulla</button>
+        </div>
+        <p class="warn" id="gWarn"></p>
+      </section>
+      <section>
+        <div class="tablewrap"><table>
+          <thead><tr><th>Nome</th><th>Campo</th><th>″/px</th><th>Pixel</th><th>NPF</th><th>500</th><th></th></tr></thead>
+          <tbody id="gBody"></tbody>
+        </table></div>
+        <p class="note">Campo: larghezza × altezza in gradi. ″/px: secondi d'arco per pixel. NPF e 500: posa massima su treppiede fisso prima che le stelle diventino strisce (NPF semplificata; la 500 è più grossolana). Sono stime: verificale con una prova.</p>
+      </section>
+    </div>
+
+    <div class="credits">
+      Calcoli: Astronomy Engine (precisione dichiarata ±1′), con rifrazione atmosferica e terrestre. Terreno: Terrain Tiles su AWS Open Data (SRTM e 3DEP USGS, Copernicus EU-DEM, Kartverket, Open Government Licence – Canada e altri). Strade e soggetti: © OpenStreetMap (ODbL) via Overpass. Ricerca luoghi: Nominatim / Photon (OpenStreetMap). Meteo: Open-Meteo (dati CC BY 4.0; servizio gratuito solo per uso non commerciale). Catalogo: OpenNGC (CC-BY-SA 4.0). Mappe © OpenStreetMap, OpenTopoMap.
+      Edifici e alberi non sono nel modello del terreno. Prototipo del 18.12.2026: da confrontare con PhotoPills prima di fidarsi.
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+const { rad, deg, wrap180, bearingDist, destination, viewAngle, DEM } = AP;
+const $ = id => document.getElementById(id);
+const $$ = sel => [...document.querySelectorAll(sel)];
+const LS = {
+  get(k, d) { try { const v = JSON.parse(localStorage.getItem("astroplanner." + k)); return v ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem("astroplanner." + k, JSON.stringify(v)); } catch {} }
+};
+const fmtN = (x, n = 1) => x.toLocaleString("it-IT", { minimumFractionDigits: n, maximumFractionDigits: n });
+const fmtD = m => m >= 1000 ? fmtN(m / 1000, 2) + " km" : Math.round(m) + " m";
+function bodyHor(body, date, obs) {
+  const eq = Astronomy.Equator(body, date, obs, true, true), h = Astronomy.Horizon(date, obs, eq.ra, eq.dec, "normal");
+  return { alt: h.altitude, az: h.azimuth, r: AP.semiDiam(body, eq.dist) };
+}
+
+// ---------- fuso orario e formati ----------
+const tzSel = $("tz");
+(() => {
+  const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const zones = [local, "Europe/Zurich", "Europe/Rome", "Europe/Berlin", "Europe/Oslo", "Europe/Helsinki", "Atlantic/Reykjavik",
+    "America/St_Johns", "America/Halifax", "America/Toronto", "America/Winnipeg", "America/Edmonton", "America/Vancouver", "UTC"];
+  [...new Set(zones)].forEach(z => { const o = document.createElement("option"); o.value = o.textContent = z; tzSel.append(o); });
+  const saved = LS.get("tz", null); if (saved && zones.includes(saved)) tzSel.value = saved;
+})();
+const F = {
+  date: t => new Intl.DateTimeFormat("it-IT", { timeZone: tzSel.value, weekday: "short", day: "2-digit", month: "short", year: "numeric" }).format(t),
+  time: t => new Intl.DateTimeFormat("it-IT", { timeZone: tzSel.value, hour: "2-digit", minute: "2-digit" }).format(t),
+  day: t => new Intl.DateTimeFormat("it-IT", { timeZone: tzSel.value, day: "2-digit", month: "short", year: "numeric" }).format(t)
+};
+tzSel.onchange = () => { LS.set("tz", tzSel.value); if (fRes.length) showResults(); if (iRes) renderEvents(); if (sRes) renderScan(); if (sCenter) showNow(); };
+const today = new Date().toISOString().slice(0, 10);
+$("fromDate").value = $("iFrom").value = $("dDate").value = $("sFrom").value = today;
+
+// ---------- meteo (Open-Meteo): cella "Nuvole" per una tabella ----------
+async function loadWx(points) {
+  if (!points.length) return null;
+  try { await AP.WX.load(points); return null; } catch (e) { return e.message; }
+}
+function wxTd(p, t) {
+  const td = document.createElement("td");
+  const w = AP.WX.inRange(t) ? AP.WX.at(p, t) : null;
+  if (!w) { td.textContent = "—"; td.title = AP.WX.inRange(t) ? "previsione non disponibile" : t < Date.now() ? "momento già passato" : "oltre i 16 giorni di previsione"; return td; }
+  td.textContent = Math.round(w.cc) + "%";
+  td.className = w.cc <= 30 ? "good" : w.cc >= 70 ? "warn" : "";
+  td.title = `basse ${Math.round(w.low)}%, medie ${Math.round(w.mid)}%, alte ${Math.round(w.high)}%` + (w.pp != null ? `, pioggia ${Math.round(w.pp)}%` : "") +
+    (w.vis != null ? `, visibilità ${fmtN(w.vis / 1000, 0)} km` : "") + ` · previsione scaricata alle ${F.time(w.fetched)}`;
+  return td;
+}
+const wxOK = (p, t, lim) => { if (lim === "all") return true; const w = AP.WX.inRange(t) ? AP.WX.at(p, t) : null; return !!w && w.cc <= +lim; };
+
+// ---------- schede ----------
+function showTab(id) {
+  $$(".tab").forEach(b => b.classList.toggle("active", b.dataset.tab === id));
+  ["tScan", "tAlign", "tFind", "tDeep", "tGear"].forEach(p => $(p).hidden = p !== id);
+  LS.set("tab", id);
+  if (id === "tDeep") updateDeepPos();
+}
+$$(".tab").forEach(b => b.onclick = () => showTab(b.dataset.tab));
+
+// campi da ricordare tra una visita e l'altra
+const kept = LS.get("form", {});
+$$("[data-keep]").forEach(el => {
+  if (kept[el.id] !== undefined) { if (el.type === "checkbox") el.checked = kept[el.id]; else el.value = kept[el.id]; }
+  el.addEventListener("change", () => { kept[el.id] = el.type === "checkbox" ? el.checked : el.value; LS.set("form", kept); });
+});
+
+// ---------- mappa e segnaposto (comuni a tutte le schede) ----------
+const map = L.map("map", { zoomControl: true });
+const osm = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" });
+const topo = L.tileLayer("https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png", { maxZoom: 17, attribution: "© OpenStreetMap, SRTM · OpenTopoMap" });
+topo.addTo(map);
+L.control.layers({ "Topografica": topo, "Stradale": osm }).addTo(map);
+const icon = (txt, col) => L.divIcon({ className: "", iconSize: [28, 28], iconAnchor: [14, 14],
+  html: `<div style="width:28px;height:28px;border-radius:50%;background:${col};display:grid;place-items:center;font-size:15px;box-shadow:0 0 0 2px #0d1117">${txt}</div>` });
+let cam = null, subj = null, mode = null, camMk = null, subjMk = null, lineMk = null, rayMk = null;
+const iLayer = L.layerGroup().addTo(map);
+
+function setPoint(which, ll, fromInput) {
+  const p = { lat: +ll.lat, lon: +(ll.lon ?? ll.lng) };
+  const txt = p.lat.toFixed(5) + ", " + p.lon.toFixed(5);
+  if (which === "cam") {
+    cam = p;
+    if (!camMk) { camMk = L.marker([p.lat, p.lon], { icon: icon("📷", "#6fa8dc"), draggable: true }).addTo(map);
+      camMk.on("dragend", e => setPoint("cam", e.target.getLatLng())); }
+    else camMk.setLatLng([p.lat, p.lon]);
+    if (!fromInput) $("camLL").value = txt;
+  } else {
+    subj = p;
+    if (!subjMk) { subjMk = L.marker([p.lat, p.lon], { icon: icon("⛪", "#e9d8a6"), draggable: true }).addTo(map);
+      subjMk.on("dragend", e => setPoint("subj", e.target.getLatLng())); }
+    else subjMk.setLatLng([p.lat, p.lon]);
+    $$(".subjLL").forEach(el => { if (!fromInput || el !== document.activeElement) el.value = txt; });
+  }
+  invalidateGeo(); drawLine(); saveAlign();
+}
+function drawLine() {
+  if (lineMk) { map.removeLayer(lineMk); lineMk = null; }
+  if (!cam || !subj) return;
+  const { brg, d } = bearingDist(cam, subj), far = destination(cam, brg, Math.max(d * 2, 3000));
+  lineMk = L.layerGroup([
+    L.polyline([[cam.lat, cam.lon], [subj.lat, subj.lon]], { color: "#e9d8a6", weight: 3 }),
+    L.polyline([[subj.lat, subj.lon], [far.lat, far.lon]], { color: "#e9d8a6", weight: 2, dashArray: "6 6" })
+  ]).addTo(map);
+}
+function setMode(m) {
+  mode = m;
+  $("modeCam").classList.toggle("active", m === "cam");
+  $$(".modeSubj").forEach(b => b.classList.toggle("active", m === "subj"));
+  $$(".modeHint").forEach(el => el.textContent = m ? "Ora clicca sulla mappa dove " + (m === "cam" ? "stai tu con la fotocamera." : "sta il soggetto.") :
+    "Premi un pulsante e poi clicca sulla mappa. I segnaposto si possono trascinare.");
+}
+map.on("click", e => { if (mode) { setPoint(mode, e.latlng); setMode(null); } });
+$("modeCam").onclick = () => setMode(mode === "cam" ? null : "cam");
+$$(".modeSubj").forEach(b => b.onclick = () => setMode(mode === "subj" ? null : "subj"));
+function parseLL(s) { const m = s.match(/(-?\d+(?:\.\d+)?)[,;\s]+(-?\d+(?:\.\d+)?)/); return m ? { lat: +m[1], lon: +m[2] } : null; }
+$("camLL").onchange = () => { const p = parseLL($("camLL").value); if (p) { setPoint("cam", p, true); map.panTo([p.lat, p.lon]); } };
+$$(".subjLL").forEach(el => el.onchange = () => { const p = parseLL(el.value); if (p) { setPoint("subj", p, true); map.panTo([p.lat, p.lon]); } });
+// campi doppi (stessa grandezza in due schede): restano uguali
+["camH", "subjH", "subjAbs"].forEach(cls => $$("." + cls).forEach(el => el.addEventListener("input", () => {
+  $$("." + cls).forEach(o => { if (o !== el) o.value = el.value; }); invalidateGeo(); saveAlign();
+})));
+const val = cls => document.querySelector("." + cls).value;
+
+// ---------- attrezzatura ----------
+const FORMATS = [["Full frame (36 × 24)", 36, 24], ["APS-C Nikon/Sony/Fuji (23,5 × 15,6)", 23.5, 15.6], ["APS-C Canon (22,3 × 14,9)", 22.3, 14.9],
+  ["Micro 4/3 (17,3 × 13)", 17.3, 13], ["1 pollice (13,2 × 8,8)", 13.2, 8.8], ["Altro: inserisco io", null, null]];
+FORMATS.forEach((f, i) => { const o = document.createElement("option"); o.value = i; o.textContent = f[0]; $("gFormat").append(o); });
+$("gFormat").value = FORMATS.length - 1;
+$("gFormat").onchange = () => { const f = FORMATS[$("gFormat").value]; if (f[1]) { $("gSw").value = f[1]; $("gSh").value = f[2]; } };
+let gear = LS.get("gear", []), gEdit = null;
+function renderGear() {
+  const tb = $("gBody"); tb.innerHTML = "";
+  gear.forEach(g => {
+    const r = AP.rigInfo(g), tr = document.createElement("tr");
+    const cells = [g.name, fmtN(r.fovW, 2) + "° × " + fmtN(r.fovH, 2) + "°", r.scale ? fmtN(r.scale, 2) : "—", r.pitch ? fmtN(r.pitch, 2) + " µm" : "—",
+      r.npf ? fmtN(r.npf, 1) + " s" : "—", fmtN(r.r500, 1) + " s"];
+    cells.forEach(c => { const td = document.createElement("td"); td.textContent = c; tr.append(td); });
+    const td = document.createElement("td"), be = document.createElement("button"), bd = document.createElement("button");
+    be.textContent = "Modifica"; bd.textContent = "Elimina"; be.type = bd.type = "button";
+    be.onclick = () => { gEdit = g.id; ["Name", "Sw", "Sh", "Pw", "F", "N"].forEach(k => $("g" + k).value = g[k.toLowerCase()] ?? ""); $("gSave").textContent = "Salva"; $("gCancel").hidden = false; };
+    bd.onclick = () => { if (confirm("Eliminare " + g.name + "?")) { gear = gear.filter(x => x.id !== g.id); LS.set("gear", gear); renderGear(); } };
+    td.append(be, " ", bd); tr.append(td); tb.append(tr);
+  });
+  $$(".rigSel").forEach(sel => {
+    const v = sel.value; sel.innerHTML = "";
+    const o0 = document.createElement("option"); o0.value = ""; o0.textContent = "— nessuna —"; sel.append(o0);
+    gear.forEach(g => { const o = document.createElement("option"); o.value = g.id; o.textContent = g.name; sel.append(o); });
+    sel.value = gear.some(g => g.id === v) ? v : "";
+  });
+}
+function resetGearForm() { gEdit = null; ["Name", "Sw", "Sh", "Pw", "F", "N"].forEach(k => $("g" + k).value = ""); $("gSave").textContent = "Aggiungi"; $("gCancel").hidden = true; }
+$("gCancel").onclick = resetGearForm;
+$("gSave").onclick = () => {
+  const g = { id: gEdit || String(Date.now()), name: $("gName").value.trim(), sw: +$("gSw").value, sh: +$("gSh").value,
+    pw: +$("gPw").value || null, f: +$("gF").value, n: +$("gN").value || null };
+  if (!g.name || !(g.sw > 0) || !(g.sh > 0) || !(g.f > 0)) { $("gWarn").textContent = "Servono almeno nome, misure del sensore e focale."; return; }
+  g.N = g.n; $("gWarn").textContent = "";
+  gear = gEdit ? gear.map(x => x.id === gEdit ? g : x) : [...gear, g];
+  LS.set("gear", gear); resetGearForm(); renderGear();
+};
+const rigById = id => { const g = gear.find(x => x.id === id); return g ? { ...g, N: g.n } : null; };
+renderGear();
+$$(".rigSel").forEach(sel => sel.addEventListener("change", () => { if (sel.id === "fRig" && fSel != null) showScene(fSel); if (sel.id === "iRig" && iPt) showPoint(iPt); if (sel.id === "dRig" && dLast) runDeep(); }));
+
+// ---------- scena vista dalla fotocamera (terreno vero dal DEM) ----------
+async function drawScene(cv, noteEl, s) {
+  // s: { cam, zE, subjBrg, aTop, aBase, body, t, rig }
+  const obs = new Astronomy.Observer(s.cam.lat, s.cam.lon, s.zE), now = bodyHor(s.body, new Date(s.t), obs);
+  const sunAlt = s.body === "Sun" ? now.alt : AP.altaz("Sun", new Date(s.t), obs).altitude;
+  const ctx = cv.getContext("2d"), W = cv.width, H = cv.height;
+  const ri = s.rig ? AP.rigInfo(s.rig) : null;
+  let span = Math.max(2.4, now.r * 10, (s.aTop - s.aBase) * 3);
+  if (ri) span = Math.max(span, ri.fovW * 1.25, ri.fovH * 1.25 * W / H);
+  const spanAlt = span * H / W, cx = s.subjBrg, cy = (s.aTop + Math.min(now.alt, s.aTop + spanAlt * 0.35)) / 2;
+  const X = az => W / 2 + wrap180(az - cx) / span * W, Y = alt => H / 2 - (alt - cy) / spanAlt * H, ppd = W / span;
+  noteEl.textContent = "Calcolo il profilo del terreno…";
+  const N = 121, azs = Array.from({ length: N }, (_, i) => cx - span / 2 + span * i / (N - 1));
+  let sky = null;
+  try { sky = await AP.skyline(s.cam, s.zE, azs); } catch (e) { noteEl.textContent = "Terreno non disponibile: " + e.message; }
+  ctx.fillStyle = sunAlt > 6 ? "#35577d" : sunAlt > -0.8 ? "#5a4a5e" : sunAlt > -6 ? "#22355a" : sunAlt > -12 ? "#141f36" : "#0a0e14";
+  ctx.fillRect(0, 0, W, H);
+  const gstep = span > 12 ? 5 : span > 5 ? 1 : 0.5;
+  ctx.strokeStyle = "rgba(255,255,255,.08)"; ctx.lineWidth = 1;
+  for (let a = Math.ceil((cx - span / 2) / gstep) * gstep; a <= cx + span / 2; a += gstep) { const x = X(a); ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+  for (let a = Math.ceil((cy - spanAlt / 2) / gstep) * gstep; a <= cy + spanAlt / 2; a += gstep) { const y = Y(a); ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+  // traccia dell'astro (±30 min, ogni 2 min) e astro al momento scelto; il terreno viene disegnato dopo, davanti
+  const col = s.body === "Moon" ? "#e9d8a6" : "#f4a259";
+  for (let m = -30; m <= 30; m += 2) {
+    if (!m) continue;
+    const h = bodyHor(s.body, new Date(s.t + m * 60000), obs);
+    ctx.fillStyle = m < 0 ? "#6fa8dc" : "#8b97a8"; ctx.beginPath(); ctx.arc(X(h.az), Y(h.alt), 2.5, 0, 2 * Math.PI); ctx.fill();
+  }
+  const illum = s.body === "Moon" ? Astronomy.Illumination("Moon", new Date(s.t)).phase_fraction : 1;
+  ctx.globalAlpha = 0.35 + 0.6 * illum; ctx.fillStyle = col;
+  ctx.beginPath(); ctx.arc(X(now.az), Y(now.alt), now.r * ppd, 0, 2 * Math.PI); ctx.fill(); ctx.globalAlpha = 1;
+  if (sky) {
+    ctx.fillStyle = "#11161d"; ctx.strokeStyle = "#7d8899"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(0, H);
+    sky.forEach((a, i) => ctx.lineTo(X(azs[i]), Y(a)));
+    ctx.lineTo(W, H); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); sky.forEach((a, i) => i ? ctx.lineTo(X(azs[i]), Y(a)) : ctx.moveTo(X(azs[i]), Y(a))); ctx.stroke();
+  }
+  // soggetto (davanti all'astro)
+  ctx.strokeStyle = "#0b0b0b"; ctx.fillStyle = "#0b0b0b";
+  const sx = X(s.subjBrg);
+  if (s.aTop - s.aBase > 0.002) { ctx.lineWidth = Math.max(3, W / 250); ctx.beginPath(); ctx.moveTo(sx, Y(s.aBase)); ctx.lineTo(sx, Y(s.aTop)); ctx.stroke(); }
+  ctx.strokeStyle = "#e07a5f"; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(sx - 10, Y(s.aTop)); ctx.lineTo(sx + 10, Y(s.aTop)); ctx.stroke();
+  // inquadratura
+  if (ri) {
+    ctx.strokeStyle = "#81b29a"; ctx.setLineDash([8, 6]); ctx.lineWidth = 2;
+    const fx = ri.fovW * ppd, fy = ri.fovH * ppd, my = (Y(s.aTop) + Y(now.alt)) / 2;
+    ctx.strokeRect(sx - fx / 2, my - fy / 2, fx, fy); ctx.setLineDash([]);
+  }
+  ctx.fillStyle = "#c9d1dc"; ctx.font = "17px JetBrains Mono, monospace";
+  ctx.fillText(`griglia ${String(gstep).replace(".", ",")}° · ${F.date(s.t)} ${F.time(s.t)} · ${AP.lightLabel(sunAlt)}`, 12, 24);
+  const parts = [`Astro: azimut ${fmtN(now.az, 2)}°, altezza ${fmtN(now.alt, 2)}°, diametro ${fmtN(now.r * 2, 2)}°.`,
+    `Soggetto: cima a ${fmtN(s.aTop, 2)}°` + (s.aTop - s.aBase > 0.002 ? `, base a ${fmtN(s.aBase, 2)}° (alto ${fmtN(s.aTop - s.aBase, 2)}°).` : ".")];
+  if (ri) {
+    const moonPx = s.rig.pw ? now.r * 2 / ri.fovW * s.rig.pw : null;
+    parts.push(`Con ${s.rig.name}: campo ${fmtN(ri.fovW, 2)}° × ${fmtN(ri.fovH, 2)}° (rettangolo verde)` + (moonPx ? `, l'astro è largo circa ${Math.round(moonPx)} pixel.` : "."));
+  }
+  parts.push("Puntini: posizione ogni 2 minuti (blu prima, grigi dopo). Terreno dal DEM, senza alberi né edifici.");
+  noteEl.textContent = parts.join(" ");
+}
+
+// ---------- ALLINEA ----------
+let geo = null, fRes = [], fBody = "Moon", fSel = null;
+function invalidateGeo() { geo = null; $("btnSearch").disabled = true; $("geoBox").hidden = true; }
+async function runGeo() {
+  if (!cam || !subj) { alertBox("Metti prima fotocamera e soggetto."); return false; }
+  const btn = $("btnGeo"); btn.disabled = true; btn.textContent = "Scarico le quote…";
+  try {
+    const { brg, d } = bearingDist(cam, subj), maxD = Math.max(+$("profKm").value * 1000, d + 500);
+    const step = 60, prof = [];
+    for (let s = step; s <= maxD; s += step) prof.push({ s, ...destination(cam, brg, s) });
+    const z = await DEM.elevations([cam, subj, ...prof], 12);
+    const camH = +val("camH") || 0, subjH = +val("subjH") || 0, abs = val("subjAbs");
+    const zC = z[0] + camH, zTop = abs !== "" ? +abs + subjH : z[1] + subjH;
+    const topAng = viewAngle(zTop - zC, d), baseAng = viewAngle(zTop - subjH - zC, d);
+    let front = -90, frontAt = 0, behind = -90, behindAt = 0;
+    prof.forEach((p, i) => {
+      if (isNaN(z[i + 2])) return;
+      const a = viewAngle(z[i + 2] - zC, p.s);
+      if (p.s >= 100 && p.s < d - step) { if (a > front) { front = a; frontAt = p.s; } }
+      else if (p.s > d + step) { if (a > behind) { behind = a; behindAt = p.s; } }
+    });
+    geo = { brg, d, zC, zTop, topAng, baseAng, front, frontAt, behind, behindAt, zCamGround: z[0], zSubjGround: z[1] };
+    showGeo(); $("btnSearch").disabled = false; saveAlign(); return true;
+  } catch (e) { alertBox("Non riesco a scaricare le quote: " + e.message + ". Controlla la connessione."); return false; }
+  finally { btn.disabled = false; btn.textContent = "Calcola geometria"; }
+}
+$("btnGeo").onclick = runGeo;
+function alertBox(msg) { $("geoBox").hidden = false; $("geoInfo").innerHTML = ""; $("geoWarn").textContent = msg; }
+function fillDl(dl, rows) {
+  dl.innerHTML = "";
+  rows.forEach(([k, v]) => { const dt = document.createElement("dt"), dd = document.createElement("dd"); dt.textContent = k; dd.textContent = v; dl.append(dt, dd); });
+}
+function showGeo() {
+  const g = geo;
+  fillDl($("geoInfo"), [
+    ["Distanza", fmtD(g.d)], ["Direzione (azimut)", fmtN(g.brg, 2) + "°"],
+    ["Quota fotocamera", Math.round(g.zCamGround) + " m + " + val("camH") + " m"],
+    ["Quota cima soggetto", Math.round(g.zTop) + " m s.l.m."],
+    ["Cima vista a", fmtN(g.topAng, 2) + "° sopra l'orizzonte"],
+    ["Base vista a", fmtN(g.baseAng, 2) + "°"],
+    ["Cresta dietro", g.behind > -90 ? fmtN(g.behind, 2) + "° (a " + fmtN(g.behindAt / 1000, 1) + " km)" : "—"],
+    ["Terreno davanti", g.front > -90 ? fmtN(g.front, 2) + "° (a " + fmtN(g.frontAt / 1000, 1) + " km)" : "—"]
+  ]);
+  const w = [];
+  if (g.behind > g.topAng) w.push("La cresta dietro è più alta della cima: l'astro sorgerà da dietro la cresta, non dal soggetto.");
+  if (g.front > g.topAng) w.push("Il terreno davanti è più alto della cima: da qui il soggetto potrebbe non vedersi.");
+  $("geoWarn").textContent = w.join(" ");
+  $("geoBox").hidden = false;
+}
+
+async function runSearch() {
+  if (!geo) return;
+  const body = $("body").value, target = $("fTarget").value, tol = Math.abs(+$("tol").value || 1.5), days = Math.min(+$("days").value || 365, 1500);
+  const obs = new Astronomy.Observer(cam.lat, cam.lon, geo.zC);
+  const t0 = Date.parse($("fromDate").value + "T00:00:00Z") - cam.lon / 15 * 3600000, t1 = t0 + days * 86400000, step = 10 * 60000;
+  const btn = $("btnSearch"), prog = $("prog");
+  btn.disabled = true; prog.hidden = false; fRes = []; fBody = body; fSel = null;
+  const f = t => { const h = bodyHor(body, new Date(t), obs);
+    const tg = target === "sit" ? geo.topAng + h.r : target === "mid" ? (geo.topAng + geo.baseAng) / 2 : target === "base" ? geo.baseAng : geo.topAng; return h.alt - tg; };
+  let t = t0, ft = f(t);
+  while (t < t1) {
+    const chunkEnd = Math.min(t + 3 * 86400000, t1);
+    while (t < chunkEnd) {
+      const tn = t + step, fn = f(tn);
+      if ((ft < 0) !== (fn < 0)) {
+        let a = t, b = tn, fa = ft;
+        for (let i = 0; i < 20; i++) { const m = (a + b) / 2, fm = f(m); if ((fa < 0) === (fm < 0)) { a = m; fa = fm; } else b = m; }
+        const tc = (a + b) / 2, d = new Date(tc), h = bodyHor(body, d, obs), dAz = wrap180(h.az - geo.brg);
+        if (Math.abs(dAz) <= tol) {
+          const sunAlt = body === "Sun" ? h.alt : AP.altaz("Sun", d, obs).altitude;
+          fRes.push({ t: tc, az: h.az, dAz, rising: fn > ft, sunAlt, illum: body === "Moon" ? Astronomy.Illumination("Moon", d).phase_fraction : null });
+        }
+      }
+      t = tn; ft = fn;
+    }
+    prog.value = (t - t0) / (t1 - t0);
+    await new Promise(r => setTimeout(r, 0));
+  }
+  fRes.tol = tol; fRes.days = days;
+  fRes.wxErr = fRes.some(r => AP.WX.inRange(r.t)) ? await loadWx([cam]) : null;
+  prog.hidden = true; btn.disabled = false;
+  showResults();
+}
+$("btnSearch").onclick = runSearch;
+
+function showResults() {
+  $("thExtra").textContent = fBody === "Moon" ? "Luna" : "";
+  const tb = $("resBody"); tb.innerHTML = "";
+  fRes.forEach((r, i) => {
+    const tr = document.createElement("tr"); tr.className = "hit" + (Math.abs(r.dAz) <= 0.25 ? " perfect" : "") + (i === fSel ? " sel" : "");
+    const shift = geo.d * Math.tan(rad(Math.abs(r.dAz)));
+    const cells = [F.date(r.t), F.time(r.t) + (r.rising ? " ↑" : " ↓"), fmtN(r.az, 2) + "°",
+      (r.dAz >= 0 ? "+" : "−") + fmtN(Math.abs(r.dAz), 2) + "°",
+      (shift < 1 ? "0 m" : Math.round(shift) + " m " + (r.dAz > 0 ? "←" : "→")),
+      r.illum !== null ? Math.round(r.illum * 100) + "%" : "", AP.lightLabel(r.sunAlt)];
+    cells.forEach(c => { const td = document.createElement("td"); td.textContent = c; tr.append(td); });
+    tr.append(wxTd(cam, r.t));
+    tr.onclick = () => { $$("#resBody tr.sel").forEach(x => x.classList.remove("sel")); tr.classList.add("sel"); showScene(i); };
+    tb.append(tr);
+  });
+  const name = fBody === "Moon" ? "la luna" : "il sole";
+  $("resSummary").textContent = fRes.length ? `${fRes.length} momenti in ${fRes.days} giorni in cui ${name} è all'altezza voluta entro ±${fmtN(fRes.tol, 1)}°. ↑ sorge, ↓ tramonta. Verde: entro 0,25° (praticamente perfetto). Ore nel fuso ${tzSel.value}.`
+    : `Nessun momento trovato entro ±${fmtN(fRes.tol, 1)}°. Prova la scheda "Dove mettermi", oppure allarga tolleranza o periodo.`;
+  if (fRes.wxErr) $("resSummary").textContent += " Meteo non disponibile: " + fRes.wxErr + ".";
+  $("resBox").hidden = false; $("viewBox").hidden = fSel == null;
+}
+function showScene(i) {
+  fSel = i;
+  const r = fRes[i];
+  if (rayMk) map.removeLayer(rayMk);
+  const far = destination(cam, r.az, Math.max(geo.d * 2, 3000));
+  rayMk = L.polyline([[cam.lat, cam.lon], [far.lat, far.lon]], { color: fBody === "Moon" ? "#6fa8dc" : "#f4a259", weight: 2 }).addTo(map);
+  $("viewBox").hidden = false;
+  drawScene($("view"), $("viewNote"), { cam, zE: geo.zC, subjBrg: geo.brg, aTop: geo.topAng, aBase: geo.baseAng, body: fBody, t: r.t, rig: rigById($("fRig").value) });
+}
+
+function saveAlign() {
+  LS.set("align", { cam, subj, camH: val("camH"), subjH: val("subjH"), subjAbs: val("subjAbs"), profKm: $("profKm").value });
+}
+$("profKm").addEventListener("change", () => { invalidateGeo(); saveAlign(); });
+
+// ---------- DOVE METTERMI ----------
+let iRes = null, iPt = null, iEv = null, iStopFlag = false;
+const syncFindUI = () => {
+  const moon = $("iBody").value === "Moon";
+  $("iMoonRow").hidden = !moon; $("iCustomRow").hidden = !moon || $("iPhase").value !== "custom"; $("iSunLbl").hidden = !moon;
+};
+["iBody", "iPhase"].forEach(id => $(id).addEventListener("change", syncFindUI)); syncFindUI();
+$("iStop").onclick = () => { iStopFlag = true; };
+
+$("iGo").onclick = async () => {
+  if (!subj) { $("iStatus").textContent = "Metti prima il soggetto sulla mappa."; return; }
+  const dMin = Math.max(0.1, +$("iDMin").value) * 1000, dMax = Math.min(25, +$("iDMax").value) * 1000;
+  if (!(dMax > dMin)) { $("iStatus").textContent = "La distanza massima deve essere più grande della minima."; return; }
+  const ph = $("iPhase").value;
+  const [pMin, pMax] = ph === "full" ? [0.8, 1] : ph === "cres" ? [0.1, 0.3] : ph === "custom" ? [+$("iPhMin").value / 100, +$("iPhMax").value / 100] : [0, 1];
+  const body = $("iBody").value;
+  const o = { subj, subjH: +val("subjH") || 0, subjAbs: val("subjAbs") !== "" ? +val("subjAbs") : null, camH: +val("camH") || 1.5, dMin, dMax, body,
+    from: Date.parse($("iFrom").value + "T00:00:00Z") - subj.lon / 15 * 3600000, days: Math.min(730, Math.max(1, +$("iDays").value || 90)),
+    target: $("iTarget").value, phaseMin: Math.min(pMin, pMax), phaseMax: Math.max(pMin, pMax), waxing: body === "Moon" ? $("iWax").value : "all",
+    sunMax: body === "Moon" && $("iSun").value !== "" ? +$("iSun").value : null, motion: $("iMotion").value, ridgeOnly: $("iRidge").checked,
+    roads: $("iRoads").checked };
+  if ((o.target === "mid" || o.target === "base") && o.subjH <= 0) { $("iStatus").textContent = "\"Dietro il soggetto\" e \"Alla base\" servono per soggetti con un'altezza (antenna, torre, chiesa): inserisci l'altezza."; return; }
+  iStopFlag = false; $("iGo").disabled = true; $("iStop").hidden = false; $("iProg").hidden = false; $("iResBox").hidden = true; $("iPtBox").hidden = true;
+  iLayer.clearLayers(); iPt = null; iEv = null;
+  try {
+    const res = await AP.findPlaces(o, (p, msg) => { $("iProg").value = p; if (msg) $("iStatus").textContent = msg; }, () => iStopFlag);
+    res.opts = o; res.stopped = iStopFlag;
+    iRes = res;
+    if ($("iRoads").checked && res.events.length) {
+      $("iStatus").textContent = "Cerco strade e parcheggi vicini (OpenStreetMap)…";
+      await checkRoads(res.events.slice(0, ROADS_AUTO));
+    }
+    const wxPts = res.events.filter(ev => AP.WX.inRange(ev.t0)).map(ev => ev.best);
+    if (wxPts.length) { $("iStatus").textContent = "Scarico le previsioni del meteo…"; res.wxErr = await loadWx(wxPts); }
+    renderEvents();
+    $("iStatus").textContent = res.stopped ? "Ricerca fermata: i risultati sono parziali." : "";
+  } catch (e) { $("iStatus").textContent = "Errore: " + e.message; }
+  finally { $("iGo").disabled = false; $("iStop").hidden = true; $("iProg").hidden = true; }
+};
+
+// strade: i server pubblici di Overpass reggono richieste piccole, quindi si chiede a gruppi di 6 occasioni;
+// le prime ROADS_AUTO subito, le altre quando le apri
+const ROADS_AUTO = 24;
+async function checkRoads(evs, holder = iRes, onBatch = () => {}, stop = () => false) {
+  evs = evs.filter(e => !e.roadsDone);
+  for (let i = 0; i < evs.length && !stop(); i += 6) {
+    const batch = evs.slice(i, i + 6);
+    onBatch(i, evs.length);
+    try {
+      const roads = await AP.roadsNear(batch.map(e => e.pts), $("iTracks").checked);
+      for (const ev of batch) {
+        for (const p of ev.pts) Object.assign(p, AP.nearestRoad(p, roads));
+        ev.best = ev.pts.reduce((m, p) => p.road < m.road ? p : m);
+        ev.road = ev.best.road; ev.roadsDone = true;
+      }
+      holder.roadsError = null;
+    } catch (e) { holder.roadsError = e.message; break; }
+  }
+}
+function renderEvents() {
+  const r = iRes, o = r.opts, tb = $("iBody2"); tb.innerHTML = "";
+  r.events.forEach((ev, i) => {
+    const b = ev.best, tr = document.createElement("tr"); tr.className = "hit" + (ev === iEv ? " sel" : "");
+    const note = [];
+    if (ev.emerging) note.push(ev.rising ? "spunta dalla cresta" : "sparisce dietro la cresta");
+    if (ev.pts.some(p => p.frontPartial)) note.push("in parte coperta davanti");
+    const cells = [F.date(ev.t0), F.time(ev.t0) + (ev.t1 > ev.t0 ? "–" + F.time(ev.t1) : "") + (ev.rising ? " ↑" : " ↓"),
+      b.illum != null ? Math.round(b.illum * 100) + "% " + (b.waxing ? "cr." : "cal.") : "", AP.lightLabel(b.sunAlt),
+      ev.dMin === ev.dMax ? fmtD(ev.dMin) : fmtN(ev.dMin / 1000, 1) + "–" + fmtN(ev.dMax / 1000, 1) + " km",
+      ev.road == null ? "—" : ev.road < 1000 ? Math.round(ev.road) + " m" : "> 250 m"];
+    cells.forEach(c => { const td = document.createElement("td"); td.textContent = c; tr.append(td); });
+    tr.append(wxTd(b, b.t));
+    const tdN = document.createElement("td"); tdN.className = "l"; tdN.textContent = note.join(", "); tr.append(tdN);
+    if (ev.road != null && ev.road <= 50) tr.classList.add("perfect");
+    tr.onclick = () => selectEvent(ev);
+    tb.append(tr);
+  });
+  const s = r.stats, what = o.body === "Moon" ? "la luna" : "il sole";
+  const parts = [r.events.length ? `${r.events.length} occasioni in ${o.days} giorni in cui ${what} è nella posizione voluta rispetto al soggetto, da ${fmtN(o.dMin / 1000, 1)} a ${fmtN(o.dMax / 1000, 1)} km.`
+    : `Nessuna occasione trovata. Prova ad allargare la distanza, il periodo o la fase.`];
+  parts.push(`Quota cima usata: ${Math.round(r.zTop)} m s.l.m.`);
+  const disc = [];
+  if (s.subjHidden) disc.push(`${s.subjHidden} punti da cui il terreno davanti copre il soggetto`);
+  if (s.front) disc.push(`${s.front} con l'astro coperto dal terreno davanti`);
+  if (s.ridge) disc.push(`${s.ridge} con l'astro ancora dietro la cresta`);
+  if (s.notEmerging) disc.push(`${s.notEmerging} in cui l'astro non sta spuntando dalla cresta (filtro attivo)`);
+  if (disc.length) parts.push("Scartati: " + disc.join(", ") + ".");
+  if (o.roads) parts.push(`Strada: distanza del punto migliore da una strada (verde: meno di 50 m; "> 250 m": nessuna strada vicina). Le prime ${ROADS_AUTO} occasioni sono controllate subito, le altre quando le apri.`);
+  if (r.wxErr) parts.push("Meteo non disponibile: " + r.wxErr + ".");
+  if (r.roadsError) parts.push("Per alcune occasioni le strade non sono state controllate (server OpenStreetMap occupato; aprile per riprovare): " + r.roadsError + ".");
+  parts.push(`Ore nel fuso ${tzSel.value}.`);
+  $("iSummary").textContent = parts.join(" ");
+  $("iResBox").hidden = false;
+}
+
+async function selectEvent(ev) {
+  iEv = ev;
+  if (iRes.opts.roads && !ev.roadsDone) { $("iStatus").textContent = "Cerco strade vicine…"; await checkRoads([ev]); $("iStatus").textContent = ""; }
+  renderEvents();
+  iLayer.clearLayers();
+  const n = ev.pts.length;
+  ev.pts.forEach((p, k) => {
+    const f = n > 1 ? k / (n - 1) : 0, colr = `hsl(${210 - f * 160},70%,${55 + f * 10}%)`;
+    const m = L.circleMarker([p.lat, p.lon], { radius: 5, color: "#0d1117", weight: 1, fillColor: colr, fillOpacity: 1 })
+      .bindTooltip(F.time(p.t) + " · " + fmtD(p.d) + (p.road != null && isFinite(p.road) ? " · strada " + Math.round(p.road) + " m" : ""));
+    m.on("click", () => showPoint(p));
+    iLayer.addLayer(m);
+  });
+  const b = ev.best;
+  L.marker([b.lat, b.lon], { icon: icon("📍", "#81b29a") }).on("click", () => showPoint(b)).addTo(iLayer);
+  L.polyline([[b.lat, b.lon], [subj.lat, subj.lon]], { color: "#81b29a", weight: 2, dashArray: "5 6" }).addTo(iLayer);
+  map.fitBounds(L.latLngBounds([...ev.pts.map(p => [p.lat, p.lon]), [subj.lat, subj.lon]]).pad(0.2));
+  showPoint(b);
+}
+function showPoint(p) {
+  iPt = p;
+  const rows = [
+    ["Quando", F.date(p.t) + " · " + F.time(p.t) + (p.rising ? " (sorge)" : " (tramonta)")],
+    ["Dove", p.lat.toFixed(5) + ", " + p.lon.toFixed(5)],
+    ["Distanza dal soggetto", fmtD(p.d)],
+    ["Guarda verso", fmtN(p.brg, 1) + "° (azimut)"],
+    ["Quota punto", Math.round(p.zE - (+val("camH") || 0)) + " m s.l.m."],
+    ["Astro", "alto " + fmtN(p.alt, 2) + "°, diametro " + fmtN(p.r * 2, 2) + "°"],
+    ["Soggetto", "cima a " + fmtN(p.aTop, 2) + "°" + (p.aTop - p.aBase > 0.002 ? ", alto " + fmtN(p.aTop - p.aBase, 2) + "°" : "")],
+    ["Cresta dietro", p.behind > -90 ? fmtN(p.behind, 2) + "° a " + fmtN((p.behindAt - p.d) / 1000, 1) + " km dietro il soggetto" : "—"],
+    ["Luce", AP.lightLabel(p.sunAlt) + " (sole a " + fmtN(p.sunAlt, 1) + "°)"]
+  ];
+  if (p.illum != null) rows.splice(6, 0, ["Luna", Math.round(p.illum * 100) + "% illuminata, " + (p.waxing ? "crescente" : "calante")]);
+  if (p.road != null) rows.push(["Strada più vicina", isFinite(p.road) ? Math.round(p.road) + " m (" + p.roadType + ")" : "oltre 250 m"],
+    ["Parcheggio OSM", isFinite(p.park) ? Math.round(p.park) + " m" : "non trovato"]);
+  const w = AP.WX.inRange(p.t) ? AP.WX.at(p, p.t) : null;
+  rows.push(["Nuvole previste", w ? `${Math.round(w.cc)}% (basse ${Math.round(w.low)}, medie ${Math.round(w.mid)}, alte ${Math.round(w.high)})` + (w.pp != null ? `, pioggia ${Math.round(w.pp)}%` : "") : AP.WX.inRange(p.t) ? "non scaricate" : "oltre i 16 giorni di previsione"]);
+  if (p.emerging) rows.push(["Nota", p.rising ? "In questo momento la luna sta spuntando dalla cresta" : "In questo momento sta sparendo dietro la cresta"]);
+  fillDl($("iPtInfo"), rows);
+  $("iGmaps").href = "https://www.google.com/maps/search/?api=1&query=" + p.lat.toFixed(6) + "," + p.lon.toFixed(6);
+  $("iPtBox").hidden = false;
+  drawScene($("iView"), $("iViewNote"), { cam: p, zE: p.zE, subjBrg: p.brg, aTop: p.aTop, aBase: p.aBase, body: iRes.opts.body, t: p.t, rig: rigById($("iRig").value) });
+}
+// controllo incrociato: lo stesso punto nella scheda Allinea (calcolo indipendente in avanti)
+$("iVerify").onclick = async () => {
+  const p = iPt, o = iRes.opts;
+  setPoint("cam", { lat: p.lat, lon: p.lon });
+  $("body").value = o.body; $("fTarget").value = o.target; $("tol").value = 1.5; $("days").value = 3;
+  $("fromDate").value = new Date(p.t - 86400000).toISOString().slice(0, 10);
+  showTab("tAlign");
+  if (await runGeo()) await runSearch();
+};
+
+// ---------- CIELO PROFONDO ----------
+const TYPES = { HII: "neb. emissione", EmN: "neb. emissione", RfN: "neb. riflessione", Neb: "nebulosa", PN: "neb. planetaria", SNR: "resto supernova",
+  "Cl+N": "ammasso + nebulosa", DrkN: "neb. oscura", G: "galassia", GPair: "coppia galassie", GTrpl: "tripletta galassie", GGroup: "gruppo galassie",
+  OCl: "ammasso aperto", GCl: "ammasso globulare", MW: "Via Lattea" };
+const GROUP = { neb: ["HII", "EmN", "RfN", "Neb", "PN", "SNR", "Cl+N", "DrkN"], gal: ["G", "GPair", "GTrpl", "GGroup"], cl: ["OCl", "GCl"], mw: ["MW"] };
+let dLast = null;
+function deepPos() {
+  if ($("dPos").value === "cam" && cam) return { lat: cam.lat, lon: cam.lon, src: "fotocamera" };
+  const c = map.getCenter(); return { lat: c.lat, lon: c.lng, src: "centro della mappa" };
+}
+function updateDeepPos() {
+  const p = deepPos();
+  $("dPosNote").textContent = `Calcolo per ${p.src}: ${p.lat.toFixed(4)}, ${p.lon.toFixed(4)}.` + ($("dPos").value === "cam" && !cam ? " (Nessuna fotocamera messa: uso il centro della mappa.)" : "");
+}
+$("dPos").addEventListener("change", updateDeepPos);
+map.on("moveend", () => { if (!$("tDeep").hidden) updateDeepPos(); });
+
+function runDeep() {
+  const pos = deepPos(); updateDeepPos();
+  const night = AP.nightSamples(pos.lat, pos.lon, 0, $("dDate").value, 10), dw = AP.darkWindow(night);
+  const minAlt = +$("dMinAlt").value || 0, type = $("dType").value, rig = rigById($("dRig").value), ri = rig ? AP.rigInfo(rig) : null;
+  const mid = night.samples[Math.floor(night.samples.length / 2)];
+  fillDl($("dNight"), dw.lim === null ? [["Buio", "In questa notte il sole non scende sotto −12°: niente cielo profondo."]] : [
+    ["Buio (sole sotto " + dw.lim + "°)", F.time(dw.start) + " – " + F.time(dw.end) + " · " + fmtN(dw.hours, 1) + " ore"],
+    ["Di cui senza luna", fmtN(dw.moonlessH, 1) + " ore"],
+    ["Luna a mezzanotte", Math.round(mid.moonIllum * 100) + "% illuminata"],
+    ["Posto", pos.lat.toFixed(4) + ", " + pos.lon.toFixed(4) + " (" + pos.src + ")"]
+  ]);
+  const known = $("dShow").value === "known";
+  const cat = [AP.GAL_CENTER, ...DSO].filter(o => (type === "all" || GROUP[type].includes(o[3])) && (!known || o[0].startsWith("M ") || o[2]));
+  const rows = dw.lim === null ? [] : cat.map(o => ({ o, n: AP.objNight(night, o, minAlt) })).filter(x => x.n.hDark > 0)
+    .sort((a, b) => b.n.hMoonless - a.n.hMoonless || b.n.hDark - a.n.hDark || (a.o[8] ?? 99) - (b.o[8] ?? 99)).slice(0, 200);
+  const tb = $("dBody"); tb.innerHTML = "";
+  rows.forEach(({ o, n }) => {
+    const tr = document.createElement("tr"); tr.className = "hit";
+    let fit = "—";
+    if (ri && o[6]) { const ff = AP.fitInFrame(o[6], o[7], ri); fit = ff.mosaic ? "mosaico " + ff.mosaic[0] + "×" + ff.mosaic[1] : Math.round(ff.fill * 100) + "%"; }
+    const cells = [o[0], o[2] || o[1], TYPES[o[3]] || o[3], o[6] ? fmtN(o[6], 0) + "′" : "", o[8] != null ? fmtN(o[8], 1) : "",
+      fmtN(n.hDark, 1), fmtN(n.hMoonless, 1), Math.round(n.maxAlt) + "° " + F.time(n.maxT),
+      n.sepAtMax == null ? "sotto" : Math.round(n.sepAtMax) + "°", fit];
+    cells.forEach((c, k) => { const td = document.createElement("td"); td.textContent = c; if (k === 1 || k === 2) td.className = "l"; tr.append(td); });
+    tr.onclick = () => { $$("#dBody tr.sel").forEach(x => x.classList.remove("sel")); tr.classList.add("sel"); objDetail(o, night, minAlt, pos); };
+    tb.append(tr);
+  });
+  if (!rows.length) tb.innerHTML = `<tr><td colspan="10" style="white-space:normal">Nessun oggetto sopra ${minAlt}° col buio in questa notte. Prova ad abbassare l'altezza minima (il nucleo della Via Lattea, per esempio, da 47° nord non sale oltre circa 14°).</td></tr>`;
+  dLast = { night, pos }; $("dResBox").hidden = false; $("dObjBox").hidden = true;
+  deepWx(dw, pos);
+}
+async function deepWx(dw, pos) {
+  const el = $("dWx");
+  if (dw.lim === null) { el.textContent = ""; return; }
+  if (!AP.WX.inRange(dw.start)) { el.textContent = "Meteo: notte oltre i 16 giorni di previsione."; return; }
+  el.textContent = "Scarico il meteo…";
+  const err = await loadWx([pos]);
+  const m = err ? null : AP.WX.mean(pos, dw.start, dw.end);
+  el.textContent = err ? "Meteo non disponibile: " + err : !m ? "Meteo: previsione non disponibile per queste ore." :
+    `Nuvole previste nelle ore di buio: in media ${Math.round(m.cc)}% (basse ${Math.round(m.low)}, medie ${Math.round(m.mid)}, alte ${Math.round(m.high)})` +
+    (m.pp != null ? `, pioggia fino al ${Math.round(m.pp)}%` : "") + ". Fonte Open-Meteo; oltre pochi giorni la previsione è poco affidabile.";
+  el.className = "note" + (m && m.cc <= 30 ? " good" : m && m.cc >= 70 ? " warn" : "");
+}
+$("dGo").onclick = runDeep;
+
+function objDetail(o, night, minAlt, pos) {
+  $("dObjTitle").textContent = o[0] + (o[2] ? " · " + o[2] : "") + (o[1] ? " (" + o[1] + ")" : "");
+  const cv = $("dChart"), ctx = cv.getContext("2d"), W = cv.width, H = cv.height;
+  const S = night.samples.filter(s => s.sunAlt < 2);
+  if (!S.length) return;
+  const tA = S[0].t, tB = S[S.length - 1].t, X = t => 40 + (t - tA) / (tB - tA) * (W - 50), Y = a => H - 24 - Math.max(0, a) / 90 * (H - 40);
+  ctx.fillStyle = "#0a0e14"; ctx.fillRect(0, 0, W, H);
+  S.forEach((s, i) => { const x = X(s.t), x2 = i + 1 < S.length ? X(S[i + 1].t) : x + 2;
+    ctx.fillStyle = s.sunAlt > -6 ? "#1c2940" : s.sunAlt > -12 ? "#131c2c" : s.sunAlt > -18 ? "#0e1522" : "#070a10"; ctx.fillRect(x, 0, x2 - x + 1, H - 24); });
+  ctx.strokeStyle = "rgba(255,255,255,.08)"; ctx.fillStyle = "#8b97a8"; ctx.font = "13px JetBrains Mono, monospace";
+  for (let a = 0; a <= 90; a += 30) { ctx.beginPath(); ctx.moveTo(40, Y(a)); ctx.lineTo(W, Y(a)); ctx.stroke(); ctx.fillText(a + "°", 4, Y(a) + 4); }
+  for (let t = Math.ceil(tA / 3600000) * 3600000; t <= tB; t += 3600000) { const x = X(t); ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H - 24); ctx.stroke(); ctx.fillText(F.time(t).slice(0, 2), x - 8, H - 7); }
+  ctx.strokeStyle = "#e07a5f"; ctx.beginPath(); ctx.moveTo(40, Y(minAlt)); ctx.lineTo(W, Y(minAlt)); ctx.stroke();
+  ctx.strokeStyle = "#e9d8a6"; ctx.setLineDash([6, 5]); ctx.lineWidth = 1.5; ctx.beginPath();
+  S.forEach((s, i) => i ? ctx.lineTo(X(s.t), Y(s.moonAlt)) : ctx.moveTo(X(s.t), Y(s.moonAlt))); ctx.stroke(); ctx.setLineDash([]);
+  ctx.strokeStyle = "#cfe3ff"; ctx.lineWidth = 2.5; ctx.beginPath();
+  S.forEach((s, i) => { const a = AP.objAltAz(s, o[4], o[5]).alt; i ? ctx.lineTo(X(s.t), Y(a)) : ctx.moveTo(X(s.t), Y(a)); }); ctx.stroke(); ctx.lineWidth = 1;
+  // migliori notti con luna nuova
+  const tb = $("dMonths"); tb.innerHTML = "";
+  let t = Astronomy.MakeTime(new Date(night.samples[0].t));
+  const out = [];
+  for (let k = 0; k < 13; k++) {
+    const nm = Astronomy.SearchMoonPhase(0, t, 40); if (!nm) break;
+    const local = new Date(nm.date.getTime() + pos.lon / 15 * 3600000 - 12 * 3600000).toISOString().slice(0, 10);
+    const nn = AP.nightSamples(pos.lat, pos.lon, 0, local, 15), r = AP.objNight(nn, o, minAlt);
+    out.push({ date: nm.date, r });
+    t = nm.AddDays(20);
+  }
+  const best = Math.max(...out.map(x => x.r.hDark));
+  out.forEach(({ date, r }) => {
+    const tr = document.createElement("tr"); if (r.hDark === best && best > 0) tr.className = "perfect";
+    [F.day(date), fmtN(r.hDark, 1) + " h", r.maxAlt > -90 ? Math.round(r.maxAlt) + "°" : "—", r.hDark > 0 ? F.time(r.maxT) : "—"].forEach(c => { const td = document.createElement("td"); td.textContent = c; tr.append(td); });
+    tb.append(tr);
+  });
+  $("dObjBox").hidden = false;
+}
+
+// ---------- SCOPRI: cosa si allinea attorno a me (GPS) o in una zona ----------
+let sCenter = null, sSrc = null, sRes = null, sStopFlag = false, sPickMode = false, sCenterLayer = null;
+const sLayer = L.layerGroup().addTo(map);
+const BACHTEL = { lat: 47.29472, lon: 8.88625 };   // torre del Bachtel: OpenStreetMap, nodo 1686470326 (controllato il 18.12.2026)
+const subjName = s => (s.name || AP.KINDS[s.kind].label) + " (" + AP.KINDS[s.kind].label + (s.h > 0 ? ", " + Math.round(s.h) + " m" + (s.hEst ? "*" : "") : s.ele ? ", " + Math.round(s.ele) + " m s.l.m." : "") + ")";
+
+function syncScanUI() {
+  const moon = $("sBody").value === "Moon", move = $("sKind").value === "move";
+  $("sMoonRow").hidden = !moon; $("sSunLbl").hidden = !moon;
+  $("sStayRow").hidden = move; $("sMoveRow").hidden = !move;
+}
+["sBody", "sKind"].forEach(id => $(id).addEventListener("change", syncScanUI)); syncScanUI();
+
+function setScanCenter(p, src, label) {
+  sCenter = { lat: +p.lat, lon: +(p.lon ?? p.lng) }; sSrc = src;
+  $("sCenter").value = sCenter.lat.toFixed(5) + ", " + sCenter.lon.toFixed(5);
+  LS.set("scan", { center: sCenter, src, label: label || null });
+  drawScanCenter();
+  $("sWhere").textContent = (src === "gps" ? "La tua posizione (GPS)" : "Zona scelta") + (label ? ": " + label : "") + ". Raggio " + $("sRadius").value + " km.";
+  showNow(); scanWeather();
+}
+function drawScanCenter() {
+  if (sCenterLayer) map.removeLayer(sCenterLayer);
+  if (!sCenter) return;
+  sCenterLayer = L.layerGroup([
+    L.circle([sCenter.lat, sCenter.lon], { radius: (+$("sRadius").value || 40) * 1000, color: "#6fa8dc", weight: 1.5, fill: false, dashArray: "6 6", interactive: false }),
+    L.marker([sCenter.lat, sCenter.lon], { icon: icon(sSrc === "gps" ? "📍" : "🎯", "#6fa8dc") })
+  ]).addTo(map);
+}
+const fitRadius = () => { if (sCenter) map.fitBounds(L.latLng(sCenter.lat, sCenter.lon).toBounds((+$("sRadius").value || 40) * 2000)); };
+$("sRadius").addEventListener("change", () => { drawScanCenter(); fitRadius(); });
+
+function getGPS() {
+  return new Promise((res, rej) => {
+    if (!navigator.geolocation) return rej(new Error("questo browser non dà la posizione"));
+    navigator.geolocation.getCurrentPosition(p => res(p.coords),
+      e => rej(new Error(e.code === 1 ? "permesso negato" : e.code === 2 ? "posizione non disponibile" : "tempo scaduto")),
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 });
+  });
+}
+$("sHere").onclick = async () => {
+  $("sKind").value = "stay"; syncScanUI(); $("sPlanBox").hidden = true;
+  $("sWhere").textContent = "Chiedo la posizione al browser…";
+  try {
+    const c = await getGPS();
+    setScanCenter({ lat: c.latitude, lon: c.longitude }, "gps", "precisione ±" + Math.round(c.accuracy) + " m");
+    map.setView([c.latitude, c.longitude], 11);
+  } catch (e) {
+    $("sWhere").textContent = "Posizione non disponibile: " + e.message + ". Sul PC serve la localizzazione attiva in Windows (Impostazioni › Privacy › Posizione); sul telefono la pagina deve stare su un sito https. Intanto puoi usare «Pianifica».";
+  }
+};
+$("sPlan").onclick = () => { $("sKind").value = "move"; syncScanUI(); $("sPlanBox").hidden = false; };
+$("sBachtel").onclick = () => { $("sPlanBox").hidden = false; setScanCenter(BACHTEL, "zone", "torre del Bachtel"); fitRadius(); };
+$("sPick").onclick = () => { sPickMode = !sPickMode; $("sPick").classList.toggle("active", sPickMode); };
+map.on("click", e => { if (!sPickMode) return; sPickMode = false; $("sPick").classList.remove("active"); setScanCenter(e.latlng, "zone"); });
+$("sMapC").onclick = () => setScanCenter(map.getCenter(), "zone", "centro della mappa");
+$("sCenter").onchange = () => { const p = parseLL($("sCenter").value); if (p) { setScanCenter(p, "zone"); fitRadius(); } };
+
+// ricerca di un luogo per nome: Nominatim, e se non risponde Photon (entrambi su dati OpenStreetMap)
+async function geocode(q) {
+  try {
+    const r = await fetch("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&accept-language=it&q=" + encodeURIComponent(q));
+    if (r.ok) return (await r.json()).map(x => ({ lat: +x.lat, lon: +x.lon, name: x.display_name }));
+  } catch {}
+  const r = await fetch("https://photon.komoot.io/api/?limit=6&q=" + encodeURIComponent(q));
+  if (!r.ok) throw new Error("ricerca luoghi: " + r.status);
+  return (await r.json()).features.map(f => ({ lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0],
+    name: [f.properties.name, f.properties.city, f.properties.state, f.properties.country].filter(Boolean).join(", ") }));
+}
+let sPlaces = [];
+$("sPlaceGo").onclick = async () => {
+  const q = $("sPlace").value.trim(); if (!q) return;
+  $("sWhere").textContent = "Cerco «" + q + "»…";
+  try {
+    sPlaces = await geocode(q);
+    if (!sPlaces.length) { $("sWhere").textContent = "Nessun luogo trovato per «" + q + "»."; return; }
+    const sel = $("sPlaceSel"); sel.innerHTML = "";
+    sPlaces.forEach((p, i) => { const o = document.createElement("option"); o.value = i; o.textContent = p.name; sel.append(o); });
+    $("sPlaceRow").hidden = sPlaces.length < 2;
+    setScanCenter(sPlaces[0], "zone", sPlaces[0].name); fitRadius();
+  } catch (e) { $("sWhere").textContent = "Ricerca non riuscita: " + e.message; }
+};
+$("sPlace").addEventListener("keydown", e => { if (e.key === "Enter") $("sPlaceGo").click(); });
+$("sPlaceSel").onchange = () => { const p = sPlaces[+$("sPlaceSel").value]; if (p) { setScanCenter(p, "zone", p.name); fitRadius(); } };
+
+// adesso: luna e sole, prossimi sorgere e tramonto (orizzonte piatto, senza montagne)
+function showNow() {
+  if (!sCenter) return;
+  const now = new Date(), obs = new Astronomy.Observer(sCenter.lat, sCenter.lon, 0);
+  const m = bodyHor("Moon", now, obs), s = bodyHor("Sun", now, obs), mi = AP.moonInfo(now);
+  const next = (body, dir) => { const r = Astronomy.SearchRiseSet(body, obs, dir, now, 3);
+    return r ? F.date(r.date) + " " + F.time(r.date) + " · azimut " + Math.round(bodyHor(body, r.date, obs).az) + "°" : "—"; };
+  fillDl($("sNow"), [
+    ["Adesso (" + F.time(now) + ")", AP.lightLabel(s.alt) + " · sole a " + fmtN(s.alt, 1) + "°"],
+    ["Luna", Math.round(mi.illum * 100) + "% " + (mi.waxing ? "crescente" : "calante") + " · alta " + fmtN(m.alt, 1) + "°, azimut " + Math.round(m.az) + "°"],
+    ["Sorge la luna", next("Moon", +1)], ["Tramonta la luna", next("Moon", -1)], ["Tramonta il sole", next("Sun", -1)]
+  ]);
+}
+
+// meteo delle prossime notti nel centro scelto
+let sWxToken = 0;
+async function scanWeather() {
+  const P = { ...sCenter }, tb = $("sWxBody"), my = ++sWxToken;
+  $("sWxBox").hidden = false; $("sWxNote").textContent = "Scarico le previsioni…"; tb.innerHTML = "";
+  const err = await loadWx([P]);
+  if (my !== sWxToken) return;          // nel frattempo è stato scelto un altro punto
+  tb.innerHTML = "";
+  if (err) { $("sWxNote").textContent = "Meteo non disponibile: " + err; return; }
+  for (let k = -1; k < 16; k++) {
+    const ds = new Date(Date.now() + k * 86400000).toISOString().slice(0, 10);
+    const night = AP.nightSamples(P.lat, P.lon, 0, ds, 15);
+    const lim = night.samples.some(s => s.sunAlt <= -12) ? -12 : -6, d = night.samples.filter(s => s.sunAlt <= lim);
+    if (!d.length || d[d.length - 1].t < Date.now()) continue;
+    const m = AP.WX.mean(P, d[0].t, d[d.length - 1].t);
+    if (!m) continue;
+    const mid = d[Math.floor(d.length / 2)], moonless = d.filter(s => s.moonAlt < -0.5).length * night.stepH;
+    const tr = document.createElement("tr");
+    [F.day(d[0].t), F.time(d[0].t) + "–" + F.time(d[d.length - 1].t), Math.round(m.cc) + "%",
+      Math.round(m.low) + " / " + Math.round(m.mid) + " / " + Math.round(m.high), m.pp != null ? Math.round(m.pp) + "%" : "—",
+      Math.round(mid.moonIllum * 100) + "% · " + fmtN(moonless, 1) + " h senza"].forEach((c, i) => {
+      const td = document.createElement("td"); td.textContent = c;
+      if (i === 2) td.className = m.cc <= 30 ? "good" : m.cc >= 70 ? "warn" : "";
+      tr.append(td);
+    });
+    tb.append(tr);
+  }
+  $("sWxNote").textContent = `Previsione Open-Meteo per ${P.lat.toFixed(2)}, ${P.lon.toFixed(2)}, scaricata alle ${F.time(Date.now())}. Più la notte è lontana, meno la previsione è affidabile. Ore nel fuso ${tzSel.value}.`;
+}
+
+// soggetti sulla mappa (clic: scheda con «usa come soggetto»)
+function drawSubjects(list) {
+  sLayer.clearLayers();
+  list.forEach(s => {
+    const div = document.createElement("div"), b = document.createElement("button");
+    div.textContent = subjName(s) + " · " + fmtD(s.d) + " dal centro "; b.type = "button"; b.textContent = "Usa come soggetto";
+    b.onclick = () => { applySubject(s); map.closePopup(); showTab("tFind"); };
+    div.append(document.createElement("br"), b);
+    L.circleMarker([s.lat, s.lon], { radius: 5, color: "#0d1117", weight: 1, fillColor: AP.KINDS[s.kind].col, fillOpacity: 1 })
+      .bindTooltip(subjName(s)).bindPopup(div).addTo(sLayer);
+  });
+}
+function applySubject(s) {
+  $$(".subjH").forEach(el => el.value = s.h);
+  $$(".subjAbs").forEach(el => el.value = s.ele != null ? s.ele : "");
+  setPoint("subj", { lat: s.lat, lon: s.lon });
+}
+// «mi sposto»: si scelgono i soggetti più vicini al centro, alternando i tipi (prima quelli con nome e altezza vera)
+function pickSubjects(list, n) {
+  const groups = {};
+  list.forEach(s => (groups[s.kind === "antenna" ? "tower" : s.kind === "chapel" ? "church" : s.kind] ||= []).push(s));
+  const gs = Object.values(groups).map(g => g.sort((a, b) => (a.hEst - b.hEst) || (!a.name - !b.name) || a.d - b.d));
+  const out = [];
+  for (let k = 0; out.length < n && gs.some(g => g.length > k); k++) gs.forEach(g => { if (g[k] && out.length < n) out.push(g[k]); });
+  return out;
+}
+
+$("sStop").onclick = () => { sStopFlag = true; };
+$("sGo").onclick = async () => {
+  if (!sCenter) { $("sStatus").textContent = "Scegli prima il punto: «Qui» (GPS), «Pianifica» o «Esempio: Bachtel»."; return; }
+  const cats = { peak: $("sCatPeak").checked, tower: $("sCatTower").checked, church: $("sCatChurch").checked, castle: $("sCatCastle").checked, lighthouse: $("sCatLight").checked };
+  if (!Object.values(cats).some(Boolean)) { $("sStatus").textContent = "Scegli almeno un tipo di soggetto."; return; }
+  const R = Math.min(60, Math.max(1, +$("sRadius").value || 40)) * 1000, body = $("sBody").value, ph = $("sPhase").value;
+  const [pMin, pMax] = ph === "full" ? [0.8, 1] : ph === "cres" ? [0.1, 0.3] : [0, 1];
+  // da oggi: si parte da adesso (le occasioni già passate non servono)
+  const from0 = Date.parse($("sFrom").value + "T00:00:00Z") - sCenter.lon / 15 * 3600000;
+  const common = { body, target: $("sTarget").value, from: Math.max(from0, Date.now() - 1800000),
+    days: Math.min(120, Math.max(1, +$("sDays").value || 30)), phaseMin: pMin, phaseMax: pMax, waxing: body === "Moon" ? $("sWax").value : "all",
+    sunMax: body === "Moon" && $("sSun").value !== "" ? +$("sSun").value : null, motion: $("sMotion").value, camH: +val("camH") || 1.5 };
+  const kind = $("sKind").value, prog = (p, msg) => { $("sProg").value = p; if (msg) $("sStatus").textContent = msg; };
+  sStopFlag = false; $("sGo").disabled = true; $("sStop").hidden = false; $("sProg").hidden = false; $("sProg").value = 0; $("sResBox").hidden = true;
+  sLayer.clearLayers();
+  try {
+    // i soggetti della stessa zona si tengono 7 giorni (i server pubblici di OpenStreetMap sono lenti e spesso occupati)
+    const cKey = R + "|" + Object.keys(cats).filter(k => cats[k]).join("+");
+    const cache = LS.get("subjCache", null);
+    let subjects;
+    if (cache && cache.key === cKey && Date.now() - cache.at < 7 * 86400000 && bearingDist(cache.center, sCenter).d < 500)
+      subjects = cache.list.map(s => ({ ...s, d: bearingDist(sCenter, s).d })).filter(s => s.d <= R);
+    else {
+      $("sStatus").textContent = "Cerco i soggetti in OpenStreetMap (può volerci fino a un minuto)…";
+      subjects = await AP.subjectsNear(sCenter, R, cats);
+      LS.set("subjCache", { key: cKey, center: { ...sCenter }, at: Date.now(), list: subjects });
+    }
+    const res = { kind, opts: common, center: { ...sCenter }, R, subjects, rows: [] };
+    if (kind === "stay") {
+      const r = await AP.scanHere({ ...common, cam: sCenter, shiftMax: Math.max(0, +$("sShift").value || 0) }, subjects, prog, () => sStopFlag);
+      res.stats = r.stats; res.zC = r.zC;
+      res.rows = r.hits.map(h => ({ type: "stay", h, s: h.s, t: h.t }));
+      drawSubjects(r.vis.map(v => v.s));
+    } else {
+      const dMin = Math.max(0.1, +$("sDMin").value || 0.5) * 1000, dMax = Math.min(15, Math.max(+$("sDMax").value || 5, 0.5)) * 1000;
+      if (!(dMax > dMin)) throw new Error("la distanza massima deve essere più grande della minima");
+      const pick = pickSubjects(subjects, Math.max(1, +$("sMaxSubj").value || 20));
+      res.stats = { subjects: subjects.length, picked: pick.length, done: 0, errors: 0 };
+      drawSubjects(pick);
+      for (let i = 0; i < pick.length && !sStopFlag; i++) {
+        const s = pick[i], target = s.h <= 0 && (common.target === "mid" || common.target === "base") ? "sit" : common.target;
+        const o = { ...common, subj: { lat: s.lat, lon: s.lon }, subjH: s.h, subjAbs: s.ele, dMin, dMax, target, ridgeOnly: false, roads: true };
+        try {
+          const r = await AP.findPlaces(o, (p, msg) => prog((i + p) / pick.length, `Soggetto ${i + 1} di ${pick.length}: ${subjName(s)} · ${msg || "…"}`), () => sStopFlag);
+          r.opts = o; r.subject = s; res.stats.done++;
+          r.events.forEach(ev => res.rows.push({ type: "move", ev, r, s, t: ev.t0 }));
+        } catch (e) { res.stats.errors++; res.lastErr = (e && e.message) || String(e); console.error(e); }
+      }
+      res.rows.sort((a, b) => a.t - b.t);
+      const evs = res.rows.slice(0, 12).map(x => x.ev);   // Overpass: circa 30-40 s ogni 6 occasioni (misurato il 18.12.2026)
+      if (evs.length && !sStopFlag) await checkRoads(evs, res, (i, n) => $("sStatus").textContent = `Cerco strade e parcheggi vicini per le prime ${n} occasioni (${i} fatte; il server OpenStreetMap è lento, puoi premere Ferma)…`, () => sStopFlag);
+    }
+    res.stopped = sStopFlag;
+    const wxPts = res.rows.filter(x => AP.WX.inRange(x.t)).map(x => scanPt(x, res));
+    if (wxPts.length) { $("sStatus").textContent = "Scarico le previsioni del meteo…"; res.wxErr = await loadWx(wxPts); }
+    sRes = res; renderScan();
+    $("sStatus").textContent = res.stopped ? "Ricerca fermata: i risultati sono parziali." : "";
+  } catch (e) { $("sStatus").textContent = "Errore: " + e.message; }
+  finally { $("sGo").disabled = false; $("sStop").hidden = true; $("sProg").hidden = true; }
+};
+const scanPt = (x, r = sRes) => x.type === "stay" ? r.center : x.ev.best;
+
+function renderScan() {
+  const r = sRes, tb = $("sRows"), lim = $("sWxF").value; tb.innerHTML = "";
+  const rows = r.rows.filter(x => wxOK(scanPt(x), x.t, lim)), MAXR = 400;
+  rows.slice(0, MAXR).forEach(x => {
+    const tr = document.createElement("tr"), note = []; tr.className = "hit";
+    let when, dist, phase, light, ptT;
+    if (x.type === "stay") {
+      const h = x.h, sh = Math.abs(h.shift);
+      when = F.time(h.t) + (h.rising ? " ↑" : " ↓"); dist = fmtD(h.v.d); ptT = h.t;
+      phase = h.illum != null ? Math.round(h.illum * 100) + "% " + (h.waxing ? "cr." : "cal.") : ""; light = AP.lightLabel(h.sunAlt);
+      note.push(sh < 15 ? "perfetto da qui" : "spostati di " + Math.round(sh) + " m " + (h.dAz > 0 ? "←" : "→"));
+      if (sh < 15) tr.classList.add("perfect");
+      note.push("guarda a " + Math.round(h.v.brg) + "°");
+      if (h.emerging) note.push(h.rising ? "spunta dalla cresta" : "sparisce dietro la cresta");
+      if (h.v.visFrac < 0.99) note.push("soggetto visibile per il " + Math.round(h.v.visFrac * 100) + "%");
+    } else {
+      const ev = x.ev, b = ev.best;
+      when = F.time(ev.t0) + (ev.t1 > ev.t0 ? "–" + F.time(ev.t1) : "") + (ev.rising ? " ↑" : " ↓"); ptT = b.t;
+      dist = ev.dMin === ev.dMax ? fmtD(ev.dMin) : fmtN(ev.dMin / 1000, 1) + "–" + fmtN(ev.dMax / 1000, 1) + " km";
+      phase = b.illum != null ? Math.round(b.illum * 100) + "% " + (b.waxing ? "cr." : "cal.") : ""; light = AP.lightLabel(b.sunAlt);
+      if (ev.road != null) { note.push(isFinite(ev.road) && ev.road < 1000 ? "strada a " + Math.round(ev.road) + " m" : "nessuna strada entro 250 m"); if (ev.road <= 50) tr.classList.add("perfect"); }
+      else note.push("strada: apri per controllare");
+      if (ev.emerging) note.push(ev.rising ? "spunta dalla cresta" : "sparisce dietro la cresta");
+    }
+    [F.date(x.t), when, subjName(x.s), dist, phase, light].forEach((c, k) => { const td = document.createElement("td"); td.textContent = c; if (k === 2) td.className = "l"; tr.append(td); });
+    tr.append(wxTd(scanPt(x), ptT));
+    const tdN = document.createElement("td"); tdN.className = "l"; tdN.textContent = note.join(", "); tr.append(tdN);
+    tr.onclick = () => { $$("#sRows tr.sel").forEach(e => e.classList.remove("sel")); tr.classList.add("sel"); x.type === "stay" ? openStay(x.h) : openMove(x); };
+    tb.append(tr);
+  });
+  const o = r.opts, s = r.stats, what = o.body === "Moon" ? "la luna" : "il sole", parts = [];
+  if (r.kind === "stay") {
+    parts.push(`${r.subjects.length} soggetti entro ${Math.round(r.R / 1000)} km; da qui se ne vedono ${s.visible} (gli altri ${s.hidden} sono coperti dal terreno${s.near ? ", " + s.near + " troppo vicini" : ""}).`);
+    parts.push(`${r.rows.length} occasioni in ${o.days} giorni in cui ${what} passa dietro un soggetto visibile, spostandoti al massimo di ${$("sShift").value} m di lato.`);
+    const disc = []; if (s.ridge) disc.push(s.ridge + " con l'astro ancora dietro la cresta"); if (s.front) disc.push(s.front + " coperte dal terreno davanti");
+    if (disc.length) parts.push("Scartate: " + disc.join(", ") + ".");
+    parts.push("Quota del tuo punto: " + Math.round(r.zC - o.camH) + " m (dal modello del terreno).");
+  } else {
+    parts.push(`Esaminati ${s.done} soggetti su ${r.subjects.length} trovati entro ${Math.round(r.R / 1000)} km (i più vicini al centro, alternando i tipi; per averne di più alza «Massimo soggetti»).`);
+    parts.push(`${r.rows.length} occasioni in ${o.days} giorni. Strade controllate per le prime 12 occasioni; le altre quando le apri.`);
+    if (s.errors) parts.push(`${s.errors} soggetti con errore (${r.lastErr}).`);
+    if (r.roadsError) parts.push("Strade non controllate per alcune occasioni (server OpenStreetMap occupato): " + r.roadsError + ".");
+  }
+  if (lim !== "all") parts.push(`Filtro meteo attivo: ${rows.length} occasioni con nuvole previste ≤ ${lim}% (quelle oltre i 16 giorni sono nascoste).`);
+  if (rows.length > MAXR) parts.push(`Mostro le prime ${MAXR}.`);
+  if (r.wxErr) parts.push("Meteo non disponibile: " + r.wxErr + ".");
+  if (r.stopped) parts.push("Ricerca fermata: risultati parziali.");
+  parts.push(`Ore nel fuso ${tzSel.value}.`);
+  $("sSummary").textContent = parts.join(" ");
+  $("sResBox").hidden = false;
+}
+$("sWxF").addEventListener("change", () => { if (sRes) renderScan(); });
+
+// ---------- esporta per l'iPhone: file JSON da importare nella pagina Artifact «Astro sul posto» ----------
+// Esporta le occasioni che si vedono ora in tabella (filtro meteo compreso), al massimo 250.
+$("sExport").onclick = () => {
+  const r = sRes; if (!r || !r.rows.length) { $("sExportNote").textContent = "Nessuna occasione da esportare."; return; }
+  const lim = $("sWxF").value, camH = r.opts.camH, MAXX = 250;
+  const all = r.rows.filter(x => wxOK(scanPt(x), x.t, lim)), rows = all.slice(0, MAXX);
+  const R5 = x => Math.round(x * 1e5) / 1e5, R2 = x => x == null || !isFinite(x) ? null : Math.round(x * 100) / 100;
+  const occ = rows.map(x => {
+    const s = x.s, stay = x.type === "stay", p = stay ? x.h : x.ev.best, v = stay ? x.h.v : p;
+    const w = AP.WX.inRange(p.t) ? AP.WX.at(scanPt(x), p.t) : null;
+    const o = {
+      tipo: x.type, astro: r.opts.body, t: Math.round(p.t), sorge: !!(stay ? x.h.rising : x.ev.rising),
+      sogg: { nome: subjName(s), lat: R5(s.lat), lon: R5(s.lon), h: s.h || 0, stimata: !!s.hEst },
+      punto: stay ? { lat: R5(r.center.lat), lon: R5(r.center.lon), z: Math.round(r.zC - camH) }
+                  : { lat: R5(p.lat), lon: R5(p.lon), z: Math.round(p.zE - camH) },
+      camH, az: R2(p.az), alt: R2(p.alt), r: R2(p.r), dir: R2(v.brg), dist: Math.round(v.d),
+      aTop: R2(v.aTop), aBase: R2(v.aBase), davanti: R2(v.front), dietro: R2(v.behind),
+      fase: R2(p.illum), crescente: p.waxing, soleAlt: R2(p.sunAlt), cresta: !!(stay ? x.h.emerging : x.ev.emerging)
+    };
+    if (stay) { o.spost = Math.round(Math.abs(x.h.shift)); o.verso = x.h.dAz > 0 ? "←" : "→"; }
+    else {
+      const ev = x.ev, step = Math.max(1, Math.ceil(ev.pts.length / 40));
+      Object.assign(o, { t0: Math.round(ev.t0), t1: Math.round(ev.t1), dMin: Math.round(ev.dMin), dMax: Math.round(ev.dMax),
+        strada: ev.road == null ? null : isFinite(ev.road) ? Math.round(ev.road) : -1,
+        parcheggio: p.park == null ? null : isFinite(p.park) ? Math.round(p.park) : -1,
+        traccia: ev.pts.filter((_, i) => i % step === 0 || i === ev.pts.length - 1).map(q => [Math.round(q.t), R5(q.lat), R5(q.lon)]) });
+    }
+    if (w) o.meteo = { nuvole: Math.round(w.cc), basse: Math.round(w.low), medie: Math.round(w.mid), alte: Math.round(w.high),
+      pioggia: w.pp == null ? null : Math.round(w.pp), alle: w.fetched };
+    return o;
+  });
+  const sc = LS.get("scan", {}) || {};
+  const lotto = { formato: "astro-sul-posto/1", creato: Date.now(),
+    nome: (sc.label || `${r.center.lat.toFixed(3)}, ${r.center.lon.toFixed(3)}`) + " · " + (r.opts.body === "Moon" ? "luna" : "sole") +
+      " · " + (r.kind === "stay" ? "resto nel punto" : "mi sposto") + " · " + Math.round(r.R / 1000) + " km",
+    centro: { lat: R5(r.center.lat), lon: R5(r.center.lon) }, raggio: r.R, giorni: r.opts.days, occasioni: occ };
+  const blob = new Blob([JSON.stringify(lotto)], { type: "application/json" });
+  const a = document.createElement("a"), d = new Date();
+  a.href = URL.createObjectURL(blob);
+  a.download = `astro-${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}-${String(d.getHours()).padStart(2, "0")}${String(d.getMinutes()).padStart(2, "0")}.json`;
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  $("sExportNote").textContent = `Salvato «${a.download}» con ${occ.length} occasioni` + (all.length > MAXX ? ` (le prime ${MAXX} di ${all.length})` : "") +
+    ". Aprilo nella pagina «Astro sul posto» → Importa.";
+};
+
+// «resto qui»: apre l'occasione nella scheda Allinea (calcolo indipendente) e mostra la scena
+async function openStay(h) {
+  const r = sRes;
+  applySubject(h.s); setPoint("cam", r.center);
+  $("body").value = r.opts.body; $("fTarget").value = h.v.target;
+  $("tol").value = Math.max(1.5, Math.ceil((Math.abs(h.dAz) + 0.3) * 10) / 10); $("days").value = 3;
+  $("fromDate").value = new Date(h.t - 86400000).toISOString().slice(0, 10);
+  showTab("tAlign");
+  map.fitBounds(L.latLngBounds([[r.center.lat, r.center.lon], [h.s.lat, h.s.lon]]).pad(0.3));
+  if (await runGeo()) {
+    await runSearch();
+    let bi = -1, bd = Infinity;
+    fRes.forEach((x, i) => { const d = Math.abs(x.t - h.t); if (d < bd) { bd = d; bi = i; } });
+    if (bi >= 0 && bd < 3600000) { fSel = bi; showResults(); showScene(bi); }
+  }
+}
+// «mi sposto»: apre l'occasione nella scheda Dove mettermi (puntini sulla mappa, strade, scena)
+async function openMove(x) {
+  applySubject(x.s);
+  iRes = x.r; iEv = null; showTab("tFind"); renderEvents(); await selectEvent(x.ev);
+}
+
+// ---------- avvio ----------
+const saved = LS.get("align", null) || (() => { try { return JSON.parse(localStorage.getItem("astroplanner")); } catch { return null; } })();
+if (saved && saved.cam && saved.subj) {
+  if (saved.camH !== undefined) $$(".camH").forEach(el => el.value = saved.camH);
+  if (saved.subjH !== undefined) $$(".subjH").forEach(el => el.value = saved.subjH);
+  if (saved.subjAbs !== undefined) $$(".subjAbs").forEach(el => el.value = saved.subjAbs);
+  if (saved.profKm) $("profKm").value = saved.profKm;
+  setPoint("cam", saved.cam); setPoint("subj", saved.subj);
+} else {
+  // Esempio: Cervino visto da Zermatt (sostituiscilo con il tuo soggetto)
+  $$(".subjAbs").forEach(el => el.value = 4478);
+  setPoint("cam", { lat: 46.0199, lon: 7.7476 }); setPoint("subj", { lat: 45.97639, lon: 7.65861 });
+}
+map.fitBounds(L.latLngBounds([[cam.lat, cam.lon], [subj.lat, subj.lon]]).pad(0.4));
+const savedScan = LS.get("scan", null);
+if (savedScan && savedScan.center) {
+  sCenter = savedScan.center; sSrc = savedScan.src; $("sCenter").value = sCenter.lat.toFixed(5) + ", " + sCenter.lon.toFixed(5);
+  drawScanCenter(); showNow();
+  $("sWhere").textContent = (sSrc === "gps" ? "Ultima posizione GPS" : "Zona scelta") + (savedScan.label ? ": " + savedScan.label : "") + ". Raggio " + $("sRadius").value + " km. Per il GPS di adesso premi «Qui».";
+  scanWeather();
+}
+showTab(LS.get("tab", "tScan"));
+</script>
+</body>
+</html>
