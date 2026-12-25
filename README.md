@@ -12,3 +12,6 @@ Planner personale di fotografia notturna e astrofotografia: luna e sole dietro u
 - Soggetti e strade: © OpenStreetMap via Overpass. Ricerca luoghi: Nominatim / Photon.
 - Meteo, fuso orario e quota del punto: [Open-Meteo](https://open-meteo.com) (dati CC BY 4.0; servizio gratuito solo per uso non commerciale).
 - Catalogo del cielo profondo: [OpenNGC](https://github.com/mattiaverga/OpenNGC) (CC-BY-SA 4.0).
+
+## Diritti
+© 2026 Umbralis. Tutti i diritti riservati. I componenti e i dati di terzi elencati sopra restano sotto le rispettive licenze.
